@@ -1,4 +1,5 @@
-File list for MOUSE-FULL-public (excluding .git metadata)
+MOUSE-FULL-public File List
+Generated for GitHub-friendly review. See MOUSE_FULL_PUBLIC_FILE_LIST.md for the rendered table.
 
 CNC Router/Mos thesis frame - updated 2.crv | May  4, 2026 | 838656 bytes | Document
 CNC Router/Mos thesis frame - updated 2_Summary.html | May  4, 2026 | 188013 bytes | HTML document
