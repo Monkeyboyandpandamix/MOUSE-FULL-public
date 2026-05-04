@@ -1,0 +1,19 @@
+{
+  "name": "Sample Tools",
+  "version": "1.0.0",
+  "description": "Starter plugin with safe local diagnostics tools.",
+  "tools": [
+    {
+      "id": "system_health",
+      "name": "System Health",
+      "exec": "bash",
+      "args": ["tools/system_health.sh"]
+    },
+    {
+      "id": "list_data_dir",
+      "name": "List Data Directory",
+      "exec": "bash",
+      "args": ["tools/list_data_dir.sh"]
+    }
+  ]
+}
