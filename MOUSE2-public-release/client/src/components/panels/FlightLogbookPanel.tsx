@@ -8,47 +8,37 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 import { Progress } from "@/components/ui/progress";
-import { 
-  BookOpen, 
-  Search, 
-  Play, 
+import {
+  BookOpen,
+  Search,
+  Play,
   Pause,
   SkipBack,
   SkipForward,
-  Calendar, 
-  Clock, 
-  Plane, 
+  Calendar,
+  Clock,
+  Plane,
   MapPin,
-  Activity,
   Download,
-  Filter,
   Star,
   Tag,
   User,
-  Cloud,
-  Thermometer,
-  Wind,
-  Battery,
   Navigation,
-  Target,
   AlertTriangle,
-  CheckCircle,
   Edit,
   BarChart3,
   TrendingUp,
   RefreshCw,
   ChevronRight,
-  X,
-  Save
+  Save,
 } from "lucide-react";
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { format, parseISO, differenceInDays, startOfMonth, endOfMonth, subMonths } from "date-fns";
+import { format, differenceInDays, startOfMonth, endOfMonth, subMonths } from "date-fns";
 import { usePermissions } from "@/hooks/usePermissions";
-import { MapContainer, TileLayer, Polyline, Marker, Popup, CircleMarker } from "react-leaflet";
+import { MapContainer, TileLayer, Polyline, Marker, Popup } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { MapErrorBoundary } from "@/components/map/MapErrorBoundary";
@@ -58,6 +48,7 @@ import { NoFlyZoneOverlay } from "@/components/map/NoFlyZoneOverlay";
 import { NoFlyZoneLegend } from "@/components/map/NoFlyZoneLegend";
 import { flightSessionsApi } from "@/lib/api";
 import { reportApiError } from "@/lib/apiErrors";
+import { MapKeyboardAccess } from "@/components/map/MapKeyboardAccess";
 
 interface FlightSession {
   id: string;
@@ -506,7 +497,7 @@ export function FlightLogbookPanel() {
                     <div className={`w-3 h-3 rounded-full ${cat.color}`} />
                     <span className="text-xs flex-1">{cat.label}</span>
                     <span className="text-xs font-mono">{count}</span>
-                    <Progress value={percentage} className="w-20 h-2" />
+                    <Progress aria-label={`${cat.label}: share of flights`} value={percentage} className="w-20 h-2" />
                   </div>
                 );
               })}
@@ -522,7 +513,7 @@ export function FlightLogbookPanel() {
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input
+          <Input aria-label="Search missions, pilots, tags"
             placeholder="Search missions, pilots, tags..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -531,7 +522,7 @@ export function FlightLogbookPanel() {
           />
         </div>
         <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-          <SelectTrigger className="w-40" data-testid="select-category-filter">
+          <SelectTrigger aria-label="Category filter" className="w-40" data-testid="select-category-filter">
             <SelectValue placeholder="Category" />
           </SelectTrigger>
           <SelectContent>
@@ -542,7 +533,7 @@ export function FlightLogbookPanel() {
           </SelectContent>
         </Select>
         <Select value={dateFilter} onValueChange={setDateFilter}>
-          <SelectTrigger className="w-32" data-testid="select-date-filter">
+          <SelectTrigger aria-label="Date filter" className="w-32" data-testid="select-date-filter">
             <SelectValue placeholder="Date" />
           </SelectTrigger>
           <SelectContent>
@@ -553,7 +544,7 @@ export function FlightLogbookPanel() {
             <SelectItem value="year">This Year</SelectItem>
           </SelectContent>
         </Select>
-        <Button variant="outline" size="icon" onClick={() => refetchSessions()} data-testid="button-refresh-logbook">
+        <Button aria-label="Refresh logbook" variant="outline" size="icon" onClick={() => refetchSessions()} data-testid="button-refresh-logbook">
           <RefreshCw className="h-4 w-4" />
         </Button>
         <Button variant="outline" onClick={exportLogbook} data-testid="button-export-logbook">
@@ -641,7 +632,7 @@ export function FlightLogbookPanel() {
                           <Play className="h-4 w-4 mr-1" />
                           Replay
                         </Button>
-                        <Button 
+                        <Button aria-label="Edit flight" 
                           variant="ghost" 
                           size="sm" 
                           onClick={(e) => { e.stopPropagation(); handleOpenEdit(session); }}
@@ -676,7 +667,7 @@ export function FlightLogbookPanel() {
         <div className="space-y-4">
           <div className="space-y-2">
             <Label>Mission Name</Label>
-            <Input
+            <Input aria-label="Mission Name"
               value={editForm.missionName}
               onChange={(e) => setEditForm(prev => ({ ...prev, missionName: e.target.value }))}
               placeholder="e.g., Field Survey #12"
@@ -686,7 +677,7 @@ export function FlightLogbookPanel() {
           <div className="space-y-2">
             <Label>Category</Label>
             <Select value={editForm.category} onValueChange={(v) => setEditForm(prev => ({ ...prev, category: v }))}>
-              <SelectTrigger data-testid="select-edit-category">
+              <SelectTrigger aria-label="Category" data-testid="select-edit-category">
                 <SelectValue placeholder="Select category" />
               </SelectTrigger>
               <SelectContent>
@@ -700,7 +691,7 @@ export function FlightLogbookPanel() {
             <Label>Rating</Label>
             <div className="flex items-center gap-1">
               {[1, 2, 3, 4, 5].map(star => (
-                <Button
+                <Button aria-label={`Rate ${star} star${star === 1 ? "" : "s"}`}
                   key={star}
                   variant="ghost"
                   size="sm"
@@ -716,7 +707,7 @@ export function FlightLogbookPanel() {
           </div>
           <div className="space-y-2">
             <Label>Tags (comma-separated)</Label>
-            <Input
+            <Input aria-label="Tags (comma-separated)"
               value={editForm.tags}
               onChange={(e) => setEditForm(prev => ({ ...prev, tags: e.target.value }))}
               placeholder="e.g., training, night-flight, demo"
@@ -725,7 +716,7 @@ export function FlightLogbookPanel() {
           </div>
           <div className="space-y-2">
             <Label>Weather Conditions</Label>
-            <Input
+            <Input aria-label="Weather Conditions"
               value={editForm.weatherConditions}
               onChange={(e) => setEditForm(prev => ({ ...prev, weatherConditions: e.target.value }))}
               placeholder="e.g., Clear skies, light wind"
@@ -734,7 +725,7 @@ export function FlightLogbookPanel() {
           </div>
           <div className="space-y-2">
             <Label>Notes</Label>
-            <Textarea
+            <Textarea aria-label="Notes"
               value={editForm.notes}
               onChange={(e) => setEditForm(prev => ({ ...prev, notes: e.target.value }))}
               placeholder="Flight notes and observations..."
@@ -747,7 +738,7 @@ export function FlightLogbookPanel() {
               <AlertTriangle className="h-4 w-4 text-destructive" />
               Incident Report
             </Label>
-            <Textarea
+            <Textarea aria-label="Incident Report"
               value={editForm.incidentReport}
               onChange={(e) => setEditForm(prev => ({ ...prev, incidentReport: e.target.value }))}
               placeholder="Document any incidents or issues..."
@@ -819,6 +810,7 @@ export function FlightLogbookPanel() {
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                     attribution='&copy; OpenStreetMap'
                   />
+                  <MapKeyboardAccess label="Flight replay map" />
                   <NoFlyZoneOverlay zones={noFlyZones} />
                   <Polyline 
                     positions={flightPath.slice(0, replayIndex + 1)} 
@@ -835,16 +827,16 @@ export function FlightLogbookPanel() {
                   />
                   {flightPath.length > 0 && (
                     <>
-                      <Marker position={flightPath[0]} icon={startMarkerIcon}>
+                      <Marker title="Flight start" position={flightPath[0]} icon={startMarkerIcon}>
                         <Popup><strong>Start</strong></Popup>
                       </Marker>
-                      <Marker position={flightPath[flightPath.length - 1]} icon={endMarkerIcon}>
+                      <Marker title="Flight end" position={flightPath[flightPath.length - 1]} icon={endMarkerIcon}>
                         <Popup><strong>End</strong></Popup>
                       </Marker>
                     </>
                   )}
                   {currentReplayPosition && (
-                    <Marker 
+                    <Marker title="Replay position" 
                       position={[currentReplayPosition.lat, currentReplayPosition.lng]} 
                       icon={droneIcon}
                     >
@@ -865,7 +857,7 @@ export function FlightLogbookPanel() {
 
               <div className="space-y-2">
                 <div className="flex items-center gap-4">
-                  <Button
+                  <Button aria-label="Jump to start"
                     variant="outline"
                     size="sm"
                     onClick={() => setReplayIndex(0)}
@@ -874,7 +866,7 @@ export function FlightLogbookPanel() {
                   >
                     <SkipBack className="h-4 w-4" />
                   </Button>
-                  <Button
+                  <Button aria-label={replayPlaying ? "Pause replay" : "Play replay"}
                     variant={replayPlaying ? "destructive" : "default"}
                     size="sm"
                     onClick={() => setReplayPlaying(!replayPlaying)}
@@ -882,7 +874,7 @@ export function FlightLogbookPanel() {
                   >
                     {replayPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                   </Button>
-                  <Button
+                  <Button aria-label="Jump to end"
                     variant="outline"
                     size="sm"
                     onClick={() => setReplayIndex(sessionLogs.length - 1)}
@@ -892,7 +884,7 @@ export function FlightLogbookPanel() {
                     <SkipForward className="h-4 w-4" />
                   </Button>
                   <div className="flex-1">
-                    <input
+                    <input aria-label="Replay position"
                       type="range"
                       min={0}
                       max={sessionLogs.length - 1}
@@ -903,7 +895,7 @@ export function FlightLogbookPanel() {
                     />
                   </div>
                   <Select value={replaySpeed.toString()} onValueChange={(v) => setReplaySpeed(parseFloat(v))}>
-                    <SelectTrigger className="w-24" data-testid="select-replay-speed">
+                    <SelectTrigger aria-label="Replay speed" className="w-24" data-testid="select-replay-speed">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

@@ -18,6 +18,7 @@ import {
   Wrench,
   Users2,
   Brain,
+  BriefcaseBusiness,
   LucideIcon
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -25,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useState, useEffect, memo } from "react";
+import { readStoredObjectList } from "@/lib/storedJson";
 
 interface SidebarProps {
   activeTab: string;
@@ -54,16 +56,8 @@ export const Sidebar = memo(function Sidebar({ activeTab, setActiveTab }: Sideba
   const [tabConfig, setTabConfig] = useState<TabConfig[]>([]);
 
   useEffect(() => {
-    const loadTabConfig = () => {
-      const saved = localStorage.getItem('mouse_gui_tabs');
-      if (saved) {
-        try {
-          setTabConfig(JSON.parse(saved));
-        } catch (e) {
-          setTabConfig([]);
-        }
-      }
-    };
+    // A missing, corrupt or non-list value (it is synced from other clients) shows every tab.
+    const loadTabConfig = () => setTabConfig(readStoredObjectList<TabConfig>('mouse_gui_tabs'));
 
     loadTabConfig();
 
@@ -90,6 +84,7 @@ export const Sidebar = memo(function Sidebar({ activeTab, setActiveTab }: Sideba
     { id: "feeds", icon: Video, label: "Camera Feeds", requiredPermission: "view_camera" },
     { id: "logs", icon: FileText, label: "Flight Logs", requiredPermission: "access_flight_recorder" },
     { id: "logbook", icon: BookOpen, label: "Logbook", requiredPermission: "access_flight_recorder" },
+    { id: "operations", icon: BriefcaseBusiness, label: "Operations", requiredPermission: "access_flight_recorder" },
     { id: "environment", icon: Leaf, label: "Environment", requiredPermission: "view_telemetry" },
     { id: "scripts", icon: Code, label: "Automation", requiredPermission: "automation_scripts" },
     { id: "terminal", icon: Terminal, label: "Commands", requiredPermission: "run_terminal" },
@@ -131,11 +126,11 @@ export const Sidebar = memo(function Sidebar({ activeTab, setActiveTab }: Sideba
   return (
     <TooltipProvider delayDuration={300}>
       <div className="w-12 sm:w-16 flex flex-col items-center py-2 sm:py-4 border-r border-border bg-card/50 backdrop-blur-sm z-40 overflow-y-auto">
-        <div className="flex-1 flex flex-col gap-1 sm:gap-2 w-full px-1 sm:px-2">
+        <nav aria-label="Panels" className="flex-1 flex flex-col gap-1 sm:gap-2 w-full px-1 sm:px-2">
           {visibleItems.map((item) => (
             <Tooltip key={item.id}>
               <TooltipTrigger asChild>
-                <Button
+                <Button aria-label={item.label}
                   variant={activeTab === item.id ? "default" : "ghost"}
                   size="icon"
                   className={cn(
@@ -155,7 +150,7 @@ export const Sidebar = memo(function Sidebar({ activeTab, setActiveTab }: Sideba
               </TooltipContent>
             </Tooltip>
           ))}
-        </div>
+        </nav>
       </div>
     </TooltipProvider>
   );

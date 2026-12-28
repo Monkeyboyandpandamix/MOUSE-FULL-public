@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hardwareProfileSchema } from "./hardwareProfile";
 
 // System Settings
 export const settingsSchema = z.object({
@@ -13,32 +14,58 @@ export const insertSettingsSchema = settingsSchema.omit({ id: true, updatedAt: t
 export type InsertSettings = z.infer<typeof insertSettingsSchema>;
 export type Settings = z.infer<typeof settingsSchema>;
 
+// Coordinates sent to a vehicle: WGS84 degrees, metres. Out-of-range or
+// non-finite values are refused here rather than at upload time.
+const latitude = z.number().min(-90).max(90);
+const longitude = z.number().min(-180).max(180);
+const altitudeM = z.number().min(-1000).max(20000);
+
+/**
+ * Schema for a PATCH body: every field optional, unknown keys (id, createdAt,
+ * ...) dropped, and no defaults filled in, so an edit changes only the fields
+ * it sends. zod 4's `.partial()` alone still applies `.default()` values to
+ * missing keys, which silently reset those fields on every edit.
+ */
+export function patchSchema<S extends z.ZodRawShape>(schema: z.ZodObject<S>) {
+  return z.object(
+    Object.fromEntries(
+      Object.entries(schema.shape).map(([key, field]) => [
+        key,
+        ((field instanceof z.ZodDefault ? field.unwrap() : field) as z.ZodTypeAny).optional(),
+      ]),
+    ) as unknown as { [K in keyof S]: z.ZodOptional<z.ZodTypeAny> },
+  );
+}
+
 // Flight Missions
 export const missionSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().nullable().optional(),
   status: z.string().default("planned"),
-  homeLatitude: z.number(),
-  homeLongitude: z.number(),
-  homeAltitude: z.number().default(0),
+  homeLatitude: latitude,
+  homeLongitude: longitude,
+  homeAltitude: altitudeM.default(0),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 
 export const insertMissionSchema = missionSchema.omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertMission = z.infer<typeof insertMissionSchema>;
+// PATCH bodies: same rules, every field optional, no defaults filled in, and
+// unknown keys (id, createdAt, ...) dropped.
+export const updateMissionSchema = patchSchema(insertMissionSchema);
 export type Mission = z.infer<typeof missionSchema>;
 
 // Mission Waypoints
 export const waypointSchema = z.object({
   id: z.string(),
   missionId: z.string(),
-  order: z.number(),
-  latitude: z.number(),
-  longitude: z.number(),
-  altitude: z.number(),
-  speed: z.number().nullable().optional(),
+  order: z.number().int().min(0),
+  latitude,
+  longitude,
+  altitude: altitudeM,
+  speed: z.number().min(0).max(100).nullable().optional(),
   action: z.string().nullable().optional(),
   actionParams: z.any().nullable().optional(),
   address: z.string().nullable().optional(),
@@ -46,6 +73,7 @@ export const waypointSchema = z.object({
 
 export const insertWaypointSchema = waypointSchema.omit({ id: true });
 export type InsertWaypoint = z.infer<typeof insertWaypointSchema>;
+export const updateWaypointSchema = patchSchema(insertWaypointSchema);
 export type Waypoint = z.infer<typeof waypointSchema>;
 
 // Flight Sessions
@@ -82,6 +110,7 @@ export const flightSessionSchema = z.object({
 });
 
 export const insertFlightSessionSchema = flightSessionSchema.omit({ id: true });
+export const updateFlightSessionSchema = patchSchema(insertFlightSessionSchema);
 export type InsertFlightSession = z.infer<typeof insertFlightSessionSchema>;
 export type FlightSession = z.infer<typeof flightSessionSchema>;
 
@@ -118,10 +147,10 @@ export const flightLogSchema = z.object({
   missionId: z.string().nullable().optional(),
   droneId: z.string().nullable().optional(),
   timestamp: z.string(),
-  latitude: z.number().nullable().optional(),
-  longitude: z.number().nullable().optional(),
-  altitude: z.number().nullable().optional(),
-  relativeAltitude: z.number().nullable().optional(),
+  latitude: latitude.nullable().optional(),
+  longitude: longitude.nullable().optional(),
+  altitude: altitudeM.nullable().optional(),
+  relativeAltitude: altitudeM.nullable().optional(),
   heading: z.number().nullable().optional(),
   groundSpeed: z.number().nullable().optional(),
   verticalSpeed: z.number().nullable().optional(),
@@ -172,22 +201,38 @@ export const insertSensorDataSchema = sensorDataSchema.omit({ id: true, timestam
 export type InsertSensorData = z.infer<typeof insertSensorDataSchema>;
 export type SensorData = z.infer<typeof sensorDataSchema>;
 
-// Motor/ESC Telemetry
+// Motor/ESC Telemetry (legacy POST /api/motor-telemetry; the live per-motor view
+// comes from the telemetry stream, server/services/motorTelemetry.ts).
+// 3 to 8 motors. Clients send either flat fields motor1Rpm..motor8Rpm (the old
+// 4-motor clients send motor1..motor4 and keep working unchanged) or a `motors`
+// array of 3-8 {rpm, temp, current} entries, motor 1 first; `motorCount`
+// (3-8) says how many motors the frame has. Fields for a motor number above
+// motorCount, above 8, or both forms at once are rejected (400), not dropped.
+export const LEGACY_MOTOR_MIN = 3;
+export const LEGACY_MOTOR_MAX = 8;
+const MOTOR_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+const MOTOR_FIELD_KINDS = ["Rpm", "Temp", "Current"] as const;
+const LEGACY_MOTOR_KEY = /^motor(\d+)(Rpm|Temp|Current)$/;
+const motorReading = z.number().finite().nullable().optional();
+const motorRpm = z.number().finite().min(0).nullable().optional();
+
+function motorFieldShape() {
+  const shape: Record<string, typeof motorReading> = {};
+  for (const n of MOTOR_NUMBERS) {
+    shape[`motor${n}Rpm`] = motorRpm as unknown as typeof motorReading;
+    shape[`motor${n}Temp`] = motorReading;
+    shape[`motor${n}Current`] = motorReading;
+  }
+  return shape as {
+    [K in `motor${(typeof MOTOR_NUMBERS)[number]}${(typeof MOTOR_FIELD_KINDS)[number]}`]: typeof motorReading;
+  };
+}
+
 export const motorTelemetrySchema = z.object({
   id: z.string(),
   timestamp: z.string(),
-  motor1Rpm: z.number().nullable().optional(),
-  motor2Rpm: z.number().nullable().optional(),
-  motor3Rpm: z.number().nullable().optional(),
-  motor4Rpm: z.number().nullable().optional(),
-  motor1Temp: z.number().nullable().optional(),
-  motor2Temp: z.number().nullable().optional(),
-  motor3Temp: z.number().nullable().optional(),
-  motor4Temp: z.number().nullable().optional(),
-  motor1Current: z.number().nullable().optional(),
-  motor2Current: z.number().nullable().optional(),
-  motor3Current: z.number().nullable().optional(),
-  motor4Current: z.number().nullable().optional(),
+  motorCount: z.number().int().min(LEGACY_MOTOR_MIN).max(LEGACY_MOTOR_MAX).nullable().optional(),
+  ...motorFieldShape(),
   escTemp: z.number().nullable().optional(),
   cpuTemp: z.number().nullable().optional(),
   vibrationX: z.number().nullable().optional(),
@@ -195,8 +240,66 @@ export const motorTelemetrySchema = z.object({
   vibrationZ: z.number().nullable().optional(),
 });
 
-export const insertMotorTelemetrySchema = motorTelemetrySchema.omit({ id: true, timestamp: true });
-export type InsertMotorTelemetry = z.infer<typeof insertMotorTelemetrySchema>;
+const motorEntrySchema = z.object({
+  rpm: motorRpm,
+  temp: motorReading,
+  current: motorReading,
+}).strict();
+
+const insertMotorTelemetryInput = motorTelemetrySchema.omit({ id: true, timestamp: true }).extend({
+  motors: z.array(motorEntrySchema).min(LEGACY_MOTOR_MIN).max(LEGACY_MOTOR_MAX).optional(),
+});
+
+/** Motor numbers that carry a value in the flat motorN* fields. */
+function flatMotorNumbers(v: Record<string, unknown>): number[] {
+  const out = new Set<number>();
+  for (const [k, val] of Object.entries(v)) {
+    const m = LEGACY_MOTOR_KEY.exec(k);
+    if (m && val !== undefined && val !== null) out.add(Number(m[1]));
+  }
+  return Array.from(out).sort((a, b) => a - b);
+}
+
+export const insertMotorTelemetrySchema = z
+  .record(z.string(), z.unknown())
+  .superRefine((raw, ctx) => {
+    for (const k of Object.keys(raw)) {
+      const m = LEGACY_MOTOR_KEY.exec(k);
+      if (m && (Number(m[1]) < 1 || Number(m[1]) > LEGACY_MOTOR_MAX)) {
+        ctx.addIssue({ code: "custom", path: [k], message: `motor numbers run from 1 to ${LEGACY_MOTOR_MAX}` });
+      }
+    }
+  })
+  .pipe(
+    insertMotorTelemetryInput
+      .superRefine((v, ctx) => {
+        const flat = flatMotorNumbers(v);
+        if (v.motors) {
+          if (flat.length) {
+            ctx.addIssue({ code: "custom", path: ["motors"], message: "send either the motors array or motorN fields, not both" });
+          }
+          if (v.motorCount != null && v.motorCount !== v.motors.length) {
+            ctx.addIssue({ code: "custom", path: ["motorCount"], message: `motorCount ${v.motorCount} does not match ${v.motors.length} motors` });
+          }
+        } else if (v.motorCount != null) {
+          const over = flat.filter((n) => n > v.motorCount!);
+          if (over.length) {
+            ctx.addIssue({ code: "custom", path: [`motor${over[0]}Rpm`], message: `motor ${over[0]} is above motorCount ${v.motorCount}` });
+          }
+        }
+      })
+      .transform(({ motors, ...rest }) => {
+        if (!motors) return rest;
+        const out: Record<string, unknown> = { ...rest, motorCount: rest.motorCount ?? motors.length };
+        motors.forEach((m, i) => {
+          if (m.rpm !== undefined) out[`motor${i + 1}Rpm`] = m.rpm;
+          if (m.temp !== undefined) out[`motor${i + 1}Temp`] = m.temp;
+          if (m.current !== undefined) out[`motor${i + 1}Current`] = m.current;
+        });
+        return out as typeof rest;
+      }),
+  );
+export type InsertMotorTelemetry = z.output<typeof insertMotorTelemetrySchema>;
 export type MotorTelemetry = z.infer<typeof motorTelemetrySchema>;
 
 // Camera/Tracking Settings
@@ -219,6 +322,7 @@ export const cameraSettingsSchema = z.object({
 });
 
 export const insertCameraSettingsSchema = cameraSettingsSchema.omit({ id: true, updatedAt: true });
+export const updateCameraSettingsSchema = patchSchema(insertCameraSettingsSchema);
 export type InsertCameraSettings = z.infer<typeof insertCameraSettingsSchema>;
 export type CameraSettings = z.infer<typeof cameraSettingsSchema>;
 
@@ -231,10 +335,10 @@ export const droneSchema = z.object({
   status: z.string().default("offline"),
   connectionType: z.string().default("mavlink"),
   connectionString: z.string().nullable().optional(),
-  latitude: z.number().nullable().optional(),
-  longitude: z.number().nullable().optional(),
-  altitude: z.number().nullable().optional(),
-  heading: z.number().nullable().optional(),
+  latitude: latitude.nullable().optional(),
+  longitude: longitude.nullable().optional(),
+  altitude: altitudeM.nullable().optional(),
+  heading: z.number().min(-360).max(360).nullable().optional(),
   batteryPercent: z.number().nullable().optional(),
   signalStrength: z.number().nullable().optional(),
   gpsStatus: z.string().default("no_fix"),
@@ -250,14 +354,26 @@ export const droneSchema = z.object({
   maxSpeed: z.number().default(15),
   maxAltitude: z.number().default(120),
   rtlAltitude: z.number().default(50),
+  /** Versioned hardware profile (shared/hardwareProfile.ts); null/absent when not set. */
+  hardwareProfile: hardwareProfileSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   lastSeen: z.string().nullable().optional(),
 });
 
 export const insertDroneSchema = droneSchema.omit({ id: true, createdAt: true, updatedAt: true, lastSeen: true });
+export const updateDroneSchema = patchSchema(insertDroneSchema);
+export const droneLocationSchema = z.object({
+  latitude,
+  longitude,
+  altitude: altitudeM.nullable().optional(),
+  heading: z.number().min(-360).max(360).nullable().optional(),
+});
 export type InsertDrone = z.infer<typeof insertDroneSchema>;
 export type Drone = z.infer<typeof droneSchema>;
+
+// Operations records (customers, fleet, pilots, batteries, maintenance): see shared/operations.ts
+export * from "./operations";
 
 // Media Assets
 export const mediaAssetSchema = z.object({
@@ -285,6 +401,7 @@ export const mediaAssetSchema = z.object({
 });
 
 export const insertMediaAssetSchema = mediaAssetSchema.omit({ id: true, createdAt: true });
+export const updateMediaAssetSchema = patchSchema(insertMediaAssetSchema);
 export type InsertMediaAsset = z.infer<typeof insertMediaAssetSchema>;
 export type MediaAsset = z.infer<typeof mediaAssetSchema>;
 

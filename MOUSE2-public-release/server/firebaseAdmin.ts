@@ -2,9 +2,11 @@ import admin from "firebase-admin";
 import fs from "node:fs";
 import path from "node:path";
 import { HARDCODED_FIREBASE_PROJECT } from "@shared/hardcodedFirebaseConfig";
+import { resolveDataDir } from "./dataDir";
+import { parseServiceAccountJson, serviceAccountPathError } from "./services/serviceAccountPath";
 
 let warnedMissingConfig = false;
-const runtimeDataDir = process.env.DATA_DIR || "./data";
+const runtimeDataDir = resolveDataDir();
 const RUNTIME_CONFIG_PATH = path.resolve(runtimeDataDir, "cloud_runtime_config.json");
 
 type RuntimeCloudConfig = {
@@ -52,19 +54,22 @@ function getConfigValue<K extends keyof RuntimeCloudConfig>(key: K, envKey: stri
 function readServiceAccountFromEnv() {
   const fromJson = getConfigValue("serviceAccountJson", "FIREBASE_SERVICE_ACCOUNT_JSON");
   if (fromJson) {
-    return JSON.parse(fromJson);
+    return parseServiceAccountJson(fromJson, "FIREBASE_SERVICE_ACCOUNT_JSON");
   }
 
   const fromBase64 = getConfigValue("serviceAccountBase64", "FIREBASE_SERVICE_ACCOUNT_BASE64");
   if (fromBase64) {
     const decoded = Buffer.from(fromBase64, "base64").toString("utf8");
-    return JSON.parse(decoded);
+    return parseServiceAccountJson(decoded, "FIREBASE_SERVICE_ACCOUNT_BASE64");
   }
 
   const fromPath = getConfigValue("serviceAccountPath", "FIREBASE_SERVICE_ACCOUNT_PATH");
   if (fromPath && fs.existsSync(fromPath)) {
+    // Relative paths from the environment keep working; they are resolved first.
+    const problem = serviceAccountPathError(path.resolve(fromPath));
+    if (problem) throw new Error(`Firebase service account path rejected: ${problem}`);
     const raw = fs.readFileSync(fromPath, "utf8");
-    return JSON.parse(raw);
+    return parseServiceAccountJson(raw, "the service account path");
   }
 
   return null;

@@ -29,10 +29,11 @@ def connect_mav(mavutil, conn: str, timeout: float):
     conn_str = parse_connection(conn)
     if not conn_str:
         raise RuntimeError("Connection string required")
-    mav = mavutil.mavlink_connection(conn_str, autoreconnect=False)
+    from mavlink_common import no_heartbeat_message, open_mavlink
+    mav = open_mavlink(mavutil, conn_str)
     hb = mav.wait_heartbeat(timeout=timeout)
     if hb is None:
-        raise RuntimeError("No heartbeat received")
+        raise RuntimeError(no_heartbeat_message())
     return mav
 
 
@@ -55,7 +56,7 @@ def wait_param(mav, name: str, timeout: float = 3.0):
         msg = mav.recv_match(type="PARAM_VALUE", blocking=True, timeout=0.6)
         if msg is None:
             continue
-        pname = msg.param_id.decode("utf-8", errors="ignore").rstrip("\x00")
+        pname = (msg.param_id.decode("utf-8", errors="ignore") if isinstance(msg.param_id, (bytes, bytearray)) else str(msg.param_id)).rstrip("\x00")
         if pname.upper() == name:
             return float(msg.param_value)
     return None
@@ -115,7 +116,10 @@ def cmd_start(args):
             p1, p2, p3, p4, p5, p6, p7,
         )
         ack = command_ack(mav, cmd, timeout=6.0)
-        success = ack in (0, 1, None)  # accepted or in progress; None means no ack but command sent
+        # MAV_RESULT 0 = ACCEPTED, 5 = IN_PROGRESS. 1 is TEMPORARILY_REJECTED and
+        # used to be counted as success. None means no ACK arrived but the
+        # command was sent (kept as before; see TESTING_REPORT).
+        success = ack in (0, 5, None)
         print(json.dumps({"success": success, "mode": mode, "ack": ack}))
         if not success:
             sys.exit(1)

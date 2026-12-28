@@ -13,10 +13,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { toast } from "sonner";
 import { reportApiError } from "@/lib/apiErrors";
 import { dispatchBackendCommand } from "@/lib/commandService";
+import { usePermissions } from "@/hooks/usePermissions";
 import {
   Navigation,
   Satellite,
-  Eye,
   Brain,
   MapPin,
   Home,
@@ -24,15 +24,15 @@ import {
   AlertTriangle,
   CheckCircle2,
   WifiOff,
-  Activity,
   ChevronDown,
   ChevronUp,
   Compass,
   Route,
   Image,
   RotateCcw,
-  Play,
 } from "lucide-react";
+import { clickOnEnterOrSpace } from "@/lib/a11y";
+import { FcNavStatusCard } from "@/components/navigation/FcNavStatusCard";
 
 interface MLNavStatus {
   enabled: boolean;
@@ -68,6 +68,14 @@ interface NavConfig {
   routeReplanInterval: number;
 }
 
+/**
+ * The server's backtrace reads the mission back from the flight controller,
+ * uploads its positioned navigation waypoints in reverse order and switches to
+ * AUTO (server/services/backtrace.ts). Download, upload and the mode ACK can
+ * take well over the default 12 s, so wait longer before calling it failed.
+ */
+const BACKTRACE_TIMEOUT_MS = 60_000;
+
 const DEFAULT_CONFIG: NavConfig = {
   enabled: true,
   sceneMatchingEnabled: true,
@@ -82,12 +90,6 @@ const DEFAULT_CONFIG: NavConfig = {
   routeReplanInterval: 5000,
 };
 
-function StatusDot({ active }: { active: boolean }) {
-  return (
-    <div className={`w-2 h-2 rounded-full ${active ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.6)]" : "bg-muted-foreground/40"}`} />
-  );
-}
-
 function MetricRow({ label, value, icon: Icon, warn }: { label: string; value: string | number; icon?: any; warn?: boolean }) {
   return (
     <div className="flex items-center justify-between py-1">
@@ -101,6 +103,9 @@ function MetricRow({ label, value, icon: Icon, warn }: { label: string; value: s
 }
 
 export function GpsDeniedNavPanel() {
+  const { hasPermission } = usePermissions();
+  const canFly = hasPermission("flight_control");
+  const [backtraceBusy, setBacktraceBusy] = useState(false);
   const [status, setStatus] = useState<MLNavStatus | null>(null);
   const [config, setConfig] = useState<NavConfig>(DEFAULT_CONFIG);
   const [destLat, setDestLat] = useState("");
@@ -140,17 +145,21 @@ export function GpsDeniedNavPanel() {
     setExpandedSections(prev => ({ ...prev, [key]: !prev[key] }));
   };
 
+  // The guidance target only lives in the browser (MLNavigationEngine): the
+  // Status tab shows distance and bearing to it. There is no server command that
+  // flies the vehicle to a coordinate, so nothing here is sent to the vehicle.
   const handleSetDestination = () => {
     const lat = parseFloat(destLat);
     const lng = parseFloat(destLng);
     const alt = parseFloat(destAlt) || 30;
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      toast.error("Enter valid destination coordinates");
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      toast.error("Enter a latitude between -90 and 90 and a longitude between -180 and 180");
       return;
     }
     window.dispatchEvent(new CustomEvent("ml-nav-command", {
       detail: { command: "set_nav_destination", destination: { lat, lng, alt } },
     }));
+    toast.info("Guidance target set on screen only. It is not sent to the vehicle.");
   };
 
   const handleClearDestination = () => {
@@ -160,16 +169,31 @@ export function GpsDeniedNavPanel() {
   };
 
   const handleBacktrace = async () => {
+    if (!canFly) {
+      toast.error("Backtrace needs the Flight Control permission");
+      return;
+    }
+    if (
+      !window.confirm(
+        "Start backtrace? The mission on the flight controller is replaced by its waypoints in reverse order and the vehicle switches to AUTO.",
+      )
+    ) {
+      return;
+    }
+    setBacktraceBusy(true);
     try {
-      await dispatchBackendCommand({ commandType: "rtl" });
-      window.dispatchEvent(
-        new CustomEvent("ml-nav-command", {
-          detail: { command: "backtrace_request" },
-        }),
+      const command = await dispatchBackendCommand({ commandType: "backtrace", timeoutMs: BACKTRACE_TIMEOUT_MS });
+      // The server reports how many reversed waypoints it uploaded.
+      const uploaded = Number(command?.result?.uploadedItems);
+      toast.success(
+        Number.isInteger(uploaded) && uploaded > 0
+          ? `Backtrace started: flying ${uploaded} waypoints in reverse (AUTO)`
+          : "Backtrace started (AUTO)",
       );
-      toast.info("Backtrace mapped to RTL and acknowledged");
     } catch (error) {
       reportApiError(error, "Backtrace command failed");
+    } finally {
+      setBacktraceBusy(false);
     }
   };
 
@@ -188,11 +212,12 @@ export function GpsDeniedNavPanel() {
       <div className="p-3 border-b border-border flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Navigation className="h-5 w-5 text-primary" />
-          <h2 className="text-sm font-semibold">GPS-Denied ML Navigation</h2>
+          <h2 className="text-sm font-semibold">GPS-Denied Navigation</h2>
         </div>
         <div className="flex items-center gap-2">
           {status?.gpsLost && (
-            <Badge variant="destructive" className="text-[10px] animate-pulse" data-testid="badge-gps-lost">
+            <Badge variant="destructive" className="text-[10px]" data-testid="badge-gps-lost">
+              <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
               <Satellite className="h-3 w-3 mr-1" /> GPS LOST {status.gpsLostDuration}s
             </Badge>
           )}
@@ -211,6 +236,10 @@ export function GpsDeniedNavPanel() {
 
       <ScrollArea className="flex-1">
         <div className="p-3 space-y-3">
+          <FcNavStatusCard />
+          <p className="text-[10px] text-muted-foreground" data-testid="text-browser-estimate-note">
+            The browser estimates below are for display only; they are not sent to the vehicle.
+          </p>
           <Card className="bg-muted/50 border-dashed">
             <CardContent className="p-3">
               <div className="flex items-start gap-2 text-xs">
@@ -233,7 +262,7 @@ export function GpsDeniedNavPanel() {
 
             <TabsContent value="status" className="space-y-3 mt-3">
               <Card>
-                <CardHeader className="p-3 pb-0 cursor-pointer" onClick={() => toggleSection("position")}>
+                <CardHeader role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace} aria-expanded={!!expandedSections.position} className="p-3 pb-0 cursor-pointer" onClick={() => toggleSection("position")}>
                   <CardTitle className="text-xs flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <MapPin className="h-3.5 w-3.5 text-primary" />
@@ -260,7 +289,7 @@ export function GpsDeniedNavPanel() {
                   <CardContent className="p-3 space-y-1">
                     <div className="text-xs font-medium mb-1 flex items-center gap-1.5">
                       <Home className="h-3.5 w-3.5 text-emerald-500" />
-                      Home Position
+                      Start Point (first fix this browser saw)
                     </div>
                     <MetricRow label="Lat" value={status.home.lat.toFixed(7)} />
                     <MetricRow label="Lng" value={status.home.lng.toFixed(7)} />
@@ -270,12 +299,15 @@ export function GpsDeniedNavPanel() {
               )}
 
               {status?.destination && (
-                <Card>
+                <Card data-testid="card-guidance-target">
                   <CardContent className="p-3 space-y-1">
                     <div className="text-xs font-medium mb-1 flex items-center gap-1.5">
                       <Target className="h-3.5 w-3.5 text-amber-500" />
-                      Active Destination
+                      Guidance Target (on screen only)
                     </div>
+                    <p className="text-[10px] text-muted-foreground">
+                      From the browser estimate. The vehicle is not flying to this point.
+                    </p>
                     <MetricRow label="Distance" value={`${status.destination.distance.toFixed(0)} m`} />
                     <MetricRow label="Bearing" value={`${status.destination.bearing.toFixed(0)}°`} />
                     <MetricRow label="Target Alt" value={`${status.destination.alt.toFixed(0)} m`} />
@@ -284,7 +316,7 @@ export function GpsDeniedNavPanel() {
               )}
 
               <Card>
-                <CardHeader className="p-3 pb-0 cursor-pointer" onClick={() => toggleSection("ml")}>
+                <CardHeader role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace} aria-expanded={!!expandedSections.ml} className="p-3 pb-0 cursor-pointer" onClick={() => toggleSection("ml")}>
                   <CardTitle className="text-xs flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <Brain className="h-3.5 w-3.5 text-violet-500" />
@@ -317,7 +349,8 @@ export function GpsDeniedNavPanel() {
                       <span className="text-xs font-semibold">Auto-RTL Active</span>
                     </div>
                     <p className="text-[10px] text-muted-foreground mt-1">
-                      Communication link lost. Drone is autonomously returning to home using ML navigation.
+                      Telemetry stopped arriving, so RTL was requested from the vehicle. The flight controller flies to
+                      its own home position; the browser estimate is not used.
                     </p>
                   </CardContent>
                 </Card>
@@ -345,11 +378,11 @@ export function GpsDeniedNavPanel() {
                     </div>
                     <div className="flex items-center gap-1.5">
                       <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                      Destination navigation without GPS
+                      On-screen guidance target (not sent to the vehicle)
                     </div>
                     <div className="flex items-center gap-1.5">
                       <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                      Breadcrumb backtrace return path
+                      Backtrace: fly the flight controller's mission in reverse
                     </div>
                   </div>
                 </CardContent>
@@ -361,31 +394,35 @@ export function GpsDeniedNavPanel() {
                 <CardHeader className="p-3 pb-1">
                   <CardTitle className="text-xs flex items-center gap-1.5">
                     <Target className="h-3.5 w-3.5" />
-                    Set Destination
+                    Guidance Target (on screen only)
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-3 pt-0 space-y-2">
+                  <p className="text-[10px] text-muted-foreground" data-testid="text-guidance-target-note">
+                    Shows distance and bearing to this point on the Status tab, from the browser estimate. It is not sent
+                    to the vehicle: the vehicle does not fly there. Fly to it with a mission or the vehicle's own controls.
+                  </p>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <Label className="text-[10px]">Latitude</Label>
-                      <Input
+                      <Input aria-label="Target latitude"
                         type="number"
                         step="0.0001"
                         value={destLat}
                         onChange={(e) => setDestLat(e.target.value)}
-                        placeholder="36.0957"
+                        placeholder="-90 to 90"
                         className="h-7 text-xs"
                         data-testid="input-dest-lat"
                       />
                     </div>
                     <div>
                       <Label className="text-[10px]">Longitude</Label>
-                      <Input
+                      <Input aria-label="Target longitude"
                         type="number"
                         step="0.0001"
                         value={destLng}
                         onChange={(e) => setDestLng(e.target.value)}
-                        placeholder="-79.4378"
+                        placeholder="-180 to 180"
                         className="h-7 text-xs"
                         data-testid="input-dest-lng"
                       />
@@ -393,7 +430,7 @@ export function GpsDeniedNavPanel() {
                   </div>
                   <div>
                     <Label className="text-[10px]">Altitude (m)</Label>
-                    <Input
+                    <Input aria-label="Target altitude (m)"
                       type="number"
                       value={destAlt}
                       onChange={(e) => setDestAlt(e.target.value)}
@@ -403,10 +440,10 @@ export function GpsDeniedNavPanel() {
                   </div>
                   <div className="flex gap-2">
                     <Button size="sm" onClick={handleSetDestination} className="text-xs flex-1" data-testid="button-set-dest">
-                      <Play className="h-3 w-3 mr-1" /> Navigate
+                      <Target className="h-3 w-3 mr-1" /> Show target on screen
                     </Button>
                     <Button size="sm" variant="outline" onClick={handleClearDestination} className="text-xs" data-testid="button-clear-dest">
-                      Clear
+                      Clear target
                     </Button>
                   </div>
                 </CardContent>
@@ -416,16 +453,30 @@ export function GpsDeniedNavPanel() {
                 <CardHeader className="p-3 pb-1">
                   <CardTitle className="text-xs flex items-center gap-1.5">
                     <RotateCcw className="h-3.5 w-3.5" />
-                    Emergency Return
+                    Backtrace
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-3 pt-0 space-y-2">
-                  <p className="text-[10px] text-muted-foreground">
-                    Backtrace follows the recorded flight path in reverse to return to the last known good GPS position.
+                  <p className="text-[10px] text-muted-foreground" data-testid="text-backtrace-note">
+                    Reads the mission on the flight controller, replaces it with its navigation waypoints in reverse order
+                    and switches to AUTO, so the vehicle flies the mission route back. Needs at least two positioned
+                    waypoints and a position estimate on the vehicle. It does not use the browser breadcrumbs.
                   </p>
-                  <Button size="sm" variant="secondary" onClick={handleBacktrace} className="w-full text-xs" data-testid="button-backtrace">
-                    <RotateCcw className="h-3 w-3 mr-1" /> Start Backtrace
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={handleBacktrace}
+                    disabled={!canFly || backtraceBusy}
+                    className="w-full text-xs"
+                    data-testid="button-backtrace"
+                  >
+                    <RotateCcw className="h-3 w-3 mr-1" /> {backtraceBusy ? "Starting backtrace..." : "Start Backtrace"}
                   </Button>
+                  {!canFly && (
+                    <p className="text-[10px] text-muted-foreground" data-testid="text-backtrace-permission">
+                      Backtrace needs the Flight Control permission.
+                    </p>
+                  )}
                 </CardContent>
               </Card>
             </TabsContent>
@@ -435,24 +486,24 @@ export function GpsDeniedNavPanel() {
                 <CardContent className="p-3 space-y-4">
                   <div className="flex items-center justify-between">
                     <Label className="text-xs">ML Navigation Enabled</Label>
-                    <Switch checked={config.enabled} onCheckedChange={(v) => updateConfig({ enabled: v })} data-testid="toggle-ml-nav" />
+                    <Switch aria-label="ML Navigation Enabled" checked={config.enabled} onCheckedChange={(v) => updateConfig({ enabled: v })} data-testid="toggle-ml-nav" />
                   </div>
                   <Separator />
                   <div className="flex items-center justify-between">
                     <Label className="text-xs">Scene Matching</Label>
-                    <Switch checked={config.sceneMatchingEnabled} onCheckedChange={(v) => updateConfig({ sceneMatchingEnabled: v })} data-testid="toggle-scene-match" />
+                    <Switch aria-label="Scene Matching" checked={config.sceneMatchingEnabled} onCheckedChange={(v) => updateConfig({ sceneMatchingEnabled: v })} data-testid="toggle-scene-match" />
                   </div>
                   <div className="flex items-center justify-between">
                     <Label className="text-xs">Landmark Learning</Label>
-                    <Switch checked={config.landmarkLearningEnabled} onCheckedChange={(v) => updateConfig({ landmarkLearningEnabled: v })} data-testid="toggle-landmark" />
+                    <Switch aria-label="Landmark Learning" checked={config.landmarkLearningEnabled} onCheckedChange={(v) => updateConfig({ landmarkLearningEnabled: v })} data-testid="toggle-landmark" />
                   </div>
                   <div className="flex items-center justify-between">
                     <Label className="text-xs">Auto-RTL on Comms Loss</Label>
-                    <Switch checked={config.commsLostAutoRtl} onCheckedChange={(v) => updateConfig({ commsLostAutoRtl: v })} data-testid="toggle-auto-rtl" />
+                    <Switch aria-label="Auto-RTL on Comms Loss" checked={config.commsLostAutoRtl} onCheckedChange={(v) => updateConfig({ commsLostAutoRtl: v })} data-testid="toggle-auto-rtl" />
                   </div>
                   <div className="flex items-center justify-between">
                     <Label className="text-xs">Destination Navigation</Label>
-                    <Switch checked={config.destinationNav} onCheckedChange={(v) => updateConfig({ destinationNav: v })} data-testid="toggle-dest-nav" />
+                    <Switch aria-label="Destination Navigation" checked={config.destinationNav} onCheckedChange={(v) => updateConfig({ destinationNav: v })} data-testid="toggle-dest-nav" />
                   </div>
                 </CardContent>
               </Card>
@@ -464,19 +515,19 @@ export function GpsDeniedNavPanel() {
                 <CardContent className="p-3 pt-0 space-y-3">
                   <div>
                     <Label className="text-[10px] text-muted-foreground">GPS Lost Timeout: {config.gpsLostTimeoutSec}s</Label>
-                    <Slider value={[config.gpsLostTimeoutSec]} onValueChange={([v]) => updateConfig({ gpsLostTimeoutSec: v })} min={3} max={30} step={1} data-testid="slider-gps-timeout" />
+                    <Slider aria-label="GPS lost timeout (seconds)" value={[config.gpsLostTimeoutSec]} onValueChange={([v]) => updateConfig({ gpsLostTimeoutSec: v })} min={3} max={30} step={1} data-testid="slider-gps-timeout" />
                   </div>
                   <div>
                     <Label className="text-[10px] text-muted-foreground">Comms Lost Timeout: {config.commsLostTimeoutSec}s</Label>
-                    <Slider value={[config.commsLostTimeoutSec]} onValueChange={([v]) => updateConfig({ commsLostTimeoutSec: v })} min={5} max={120} step={5} data-testid="slider-comms-timeout" />
+                    <Slider aria-label="Comms lost timeout (seconds)" value={[config.commsLostTimeoutSec]} onValueChange={([v]) => updateConfig({ commsLostTimeoutSec: v })} min={5} max={120} step={5} data-testid="slider-comms-timeout" />
                   </div>
                   <div>
                     <Label className="text-[10px] text-muted-foreground">Min GPS Satellites: {config.minSatellites}</Label>
-                    <Slider value={[config.minSatellites]} onValueChange={([v]) => updateConfig({ minSatellites: v })} min={3} max={12} step={1} data-testid="slider-min-sats" />
+                    <Slider aria-label="Minimum GPS satellites" value={[config.minSatellites]} onValueChange={([v]) => updateConfig({ minSatellites: v })} min={3} max={12} step={1} data-testid="slider-min-sats" />
                   </div>
                   <div>
                     <Label className="text-[10px] text-muted-foreground">Max Scene Memory: {config.maxSceneMemory}</Label>
-                    <Slider value={[config.maxSceneMemory]} onValueChange={([v]) => updateConfig({ maxSceneMemory: v })} min={50} max={500} step={25} data-testid="slider-max-scenes" />
+                    <Slider aria-label="Maximum scene memory" value={[config.maxSceneMemory]} onValueChange={([v]) => updateConfig({ maxSceneMemory: v })} min={50} max={500} step={25} data-testid="slider-max-scenes" />
                   </div>
                 </CardContent>
               </Card>
@@ -487,7 +538,7 @@ export function GpsDeniedNavPanel() {
                 </CardHeader>
                 <CardContent className="p-3 pt-0">
                   <Select value={config.positionFusionMethod} onValueChange={(v) => updateConfig({ positionFusionMethod: v })}>
-                    <SelectTrigger className="h-8 text-xs" data-testid="select-fusion-method">
+                    <SelectTrigger aria-label="Position fusion method" className="h-8 text-xs" data-testid="select-fusion-method">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

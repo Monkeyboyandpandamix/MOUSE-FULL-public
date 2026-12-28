@@ -39,6 +39,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     clearStoredSession();
     setSelectedDrone(null);
     clearStoredSelectedDrone();
+    // The next operator in this tab must not see the previous one's cached data.
+    queryClient.clear();
   };
 
   const selectDrone = (drone: Drone | null) => {
@@ -87,6 +89,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           user: detail.user ?? null,
           isLoggedIn: detail.isLoggedIn === true,
         });
+        // Also covers a session the server ended (lib/sessionExpiry.ts).
+        if (detail.isLoggedIn !== true) queryClient.clear();
       }
     };
 
@@ -103,19 +107,29 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Fetch backend-owned preferences on mount when logged in
+  // Fetch backend-owned preferences on mount when logged in.
+  // COV7-TARGET: the restored drone is also written to the stored selection, which is
+  // where commands (dispatchBackendCommand) take their target from; showing it in React
+  // state only let the UI show drone B while commands went to drone A. A selection the
+  // operator makes before the preference arrives wins.
   useEffect(() => {
     if (!session.isLoggedIn) return;
+    let cancelled = false;
+    const storedAtStart = readStoredSelectedDrone<Drone>()?.id ?? null;
     operatorPreferencesApi
       .get()
       .then((prefs) => {
         if (prefs?.selectedDroneId) {
           dronesApi.get(prefs.selectedDroneId).then((drone) => {
-            if (drone) setSelectedDrone(drone as Drone);
+            if (!drone || cancelled) return;
+            if ((readStoredSelectedDrone<Drone>()?.id ?? null) !== storedAtStart) return;
+            writeStoredSelectedDrone(drone as Drone);
+            setSelectedDrone(drone as Drone);
           }).catch(() => {});
         }
       })
       .catch(() => {});
+    return () => { cancelled = true; };
   }, [session.isLoggedIn]);
 
   const value = useMemo<AppStateContextValue>(() => ({

@@ -1,9 +1,10 @@
 import { getDb } from "../db/client.js";
 import * as fs from "fs";
 import * as path from "path";
+import { resolveDataDir } from "../dataDir";
 
 const SESSION_ID = "default";
-const MAP_DIR = path.resolve(process.cwd(), "data", "3d-maps");
+const MAP_DIR = path.join(resolveDataDir(), "3d-maps");
 
 export interface Mapping3DSession {
   id: string;

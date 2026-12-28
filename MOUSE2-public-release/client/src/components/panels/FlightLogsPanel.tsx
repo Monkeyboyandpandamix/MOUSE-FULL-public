@@ -6,15 +6,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { 
-  Download, 
-  Search, 
-  Play, 
-  FileText, 
-  Activity, 
-  MapPin, 
-  Clock, 
-  Plane, 
+import {
+  Download,
+  Search,
+  Play,
+  FileText,
+  Activity,
+  MapPin,
+  Clock,
+  Plane,
   AlertTriangle,
   Video,
   HardDrive,
@@ -29,14 +29,12 @@ import {
   Gauge,
   Compass,
   Battery,
-  Thermometer,
   Waves,
   Wind,
   Navigation,
-  X,
-  ExternalLink
+  ExternalLink,
 } from "lucide-react";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { format } from "date-fns";
@@ -51,8 +49,8 @@ import { useNoFlyZones } from "@/hooks/useNoFlyZones";
 import { NoFlyZoneOverlay } from "@/components/map/NoFlyZoneOverlay";
 import { NoFlyZoneLegend } from "@/components/map/NoFlyZoneLegend";
 import { reportApiError } from "@/lib/apiErrors";
-import { useAppState } from "@/contexts/AppStateContext";
 import { FcConnectionBadge, useFcConnectionString } from "@/components/shared/FcConnectionBadge";
+import { MapKeyboardAccess } from "@/components/map/MapKeyboardAccess";
 
 interface FlightSession {
   id: string;
@@ -141,7 +139,6 @@ const endMarkerIcon = new L.Icon({
 });
 
 export function FlightLogsPanel() {
-  const { selectedDrone } = useAppState();
   const { hasPermission } = usePermissions();
   const canDeleteRecords = hasPermission('delete_records');
   const canAccessFlightRecorder = hasPermission('access_flight_recorder');
@@ -176,7 +173,7 @@ export function FlightLogsPanel() {
     refetchInterval: 30000,
   });
 
-  const { data: sessionLogs = [], isLoading: logsLoading } = useQuery<FlightLog[]>({
+  const { data: sessionLogs = [] } = useQuery<FlightLog[]>({
     queryKey: ['/api/flight-sessions', selectedSession?.id, 'logs'],
     queryFn: async () => {
       if (!selectedSession?.id) return [];
@@ -685,6 +682,7 @@ export function FlightLogsPanel() {
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 attribution='&copy; OpenStreetMap'
               />
+              <MapKeyboardAccess label="Flight log map" />
               <NoFlyZoneOverlay zones={noFlyZones} />
               <Polyline 
                 positions={flightPath} 
@@ -694,13 +692,13 @@ export function FlightLogsPanel() {
               />
               {flightPath.length > 0 && (
                 <>
-                  <Marker position={flightPath[0]} icon={startMarkerIcon}>
+                  <Marker title="Flight start" position={flightPath[0]} icon={startMarkerIcon}>
                     <Popup>
                       <strong>Start</strong><br/>
                       {selectedSession && format(new Date(selectedSession.startTime), 'HH:mm:ss')}
                     </Popup>
                   </Marker>
-                  <Marker position={flightPath[flightPath.length - 1]} icon={endMarkerIcon}>
+                  <Marker title="Flight end" position={flightPath[flightPath.length - 1]} icon={endMarkerIcon}>
                     <Popup>
                       <strong>End</strong><br/>
                       {selectedSession?.endTime && format(new Date(selectedSession.endTime), 'HH:mm:ss')}
@@ -805,10 +803,10 @@ export function FlightLogsPanel() {
       <div className="w-80 border-r border-border bg-card/50 flex flex-col shrink-0">
         <div className="p-3 border-b border-border flex items-center justify-between">
           <div>
-            <h3 className="font-bold font-sans text-sm mb-1">Flight Records</h3>
+            <h2 className="font-bold font-sans text-sm mb-1">Flight Records</h2>
             <p className="text-xs text-muted-foreground">Comprehensive flight logging</p>
           </div>
-          <Button variant="ghost" size="icon" onClick={() => refetchSessions()} data-testid="button-refresh-sessions">
+          <Button aria-label="Refresh sessions" variant="ghost" size="icon" onClick={() => refetchSessions()} data-testid="button-refresh-sessions">
             <RefreshCw className={`h-4 w-4 ${sessionsLoading ? 'animate-spin' : ''}`} />
           </Button>
         </div>
@@ -847,7 +845,7 @@ export function FlightLogsPanel() {
                           <div>
                             <div className="flex items-center gap-2">
                               <Plane className="h-4 w-4 text-primary" />
-                              <span className="font-mono text-sm">Flight #{session.id.slice(-6)}</span>
+                              <button type="button" className="text-left font-mono text-sm rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-pressed={selectedSession?.id === session.id}>Flight #{session.id.slice(-6)}</button>
                             </div>
                             <div className="text-xs text-muted-foreground mt-1">
                               {format(new Date(session.startTime), "MMM dd, yyyy HH:mm")}
@@ -860,7 +858,7 @@ export function FlightLogsPanel() {
                             {canDeleteRecords && (
                               deleteConfirmId === session.id ? (
                                 <div className="flex gap-1">
-                                  <Button 
+                                  <Button aria-label="Confirm delete session" 
                                     size="icon" 
                                     variant="destructive" 
                                     className="h-5 w-5"
@@ -869,7 +867,7 @@ export function FlightLogsPanel() {
                                   >
                                     <CheckCircle className="h-3 w-3" />
                                   </Button>
-                                  <Button 
+                                  <Button aria-label="Cancel delete" 
                                     size="icon" 
                                     variant="outline" 
                                     className="h-5 w-5"
@@ -880,7 +878,7 @@ export function FlightLogsPanel() {
                                   </Button>
                                 </div>
                               ) : (
-                                <Button 
+                                <Button aria-label="Delete session" 
                                   size="icon" 
                                   variant="ghost" 
                                   className="h-5 w-5 text-muted-foreground hover:text-red-500"
@@ -925,7 +923,7 @@ export function FlightLogsPanel() {
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <Search className="absolute left-2 top-2 h-3 w-3 text-muted-foreground" />
-                  <Input
+                  <Input aria-label="Search logs"
                     placeholder="Search logs..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -934,7 +932,7 @@ export function FlightLogsPanel() {
                   />
                 </div>
                 <Select value={logFilter} onValueChange={setLogFilter}>
-                  <SelectTrigger className="w-20 h-8 text-xs" data-testid="select-log-filter">
+                  <SelectTrigger aria-label="Log level filter" className="w-20 h-8 text-xs" data-testid="select-log-filter">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1273,13 +1271,13 @@ export function FlightLogsPanel() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-4 pt-0 space-y-3">
-                  <Input
+                  <Input aria-label="Images directory"
                     value={geotagImagesDir}
                     onChange={(e) => setGeotagImagesDir(e.target.value)}
                     className="h-8 text-xs font-mono"
                     placeholder="/path/to/images"
                   />
-                  <Input
+                  <Input aria-label="Dataflash log file"
                     value={geotagLogFile}
                     onChange={(e) => setGeotagLogFile(e.target.value)}
                     className="h-8 text-xs font-mono"
@@ -1287,7 +1285,7 @@ export function FlightLogsPanel() {
                   />
                   <div className="grid grid-cols-2 gap-2">
                     <Select value={geotagMatchMode} onValueChange={(v) => setGeotagMatchMode(v as "proportional" | "time_offset")}>
-                      <SelectTrigger className="h-8 text-xs">
+                      <SelectTrigger aria-label="Geotag match mode" className="h-8 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1295,7 +1293,7 @@ export function FlightLogsPanel() {
                         <SelectItem value="time_offset">Time Offset</SelectItem>
                       </SelectContent>
                     </Select>
-                    <Input
+                    <Input aria-label="offset sec"
                       value={geotagTimeOffsetSec}
                       onChange={(e) => setGeotagTimeOffsetSec(e.target.value)}
                       className="h-8 text-xs"

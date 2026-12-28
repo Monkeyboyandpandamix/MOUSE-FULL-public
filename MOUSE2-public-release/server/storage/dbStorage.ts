@@ -26,6 +26,7 @@ import type {
   UserMessage,
   InsertUserMessage,
 } from '@shared/schema';
+import { OPS_STORES, applyOpsUpdate, newOpsRecord, opsFieldNames, sortOpsRecords, type OpsInsertTypes, type OpsKind, type OpsRecordTypes } from './opsRecords.js';
 import type { IStorage } from './types.js';
 
 function generateId(): string {
@@ -60,6 +61,26 @@ export class DbStorage implements IStorage {
     this.syncPending = true;
   }
 
+  /**
+   * Runs a read-modify-write as one IMMEDIATE transaction (DB-RMW). The update
+   * methods read a row and write all of its columns back; without this, two
+   * writers (two server processes on one DATA_DIR, or two overlapping requests
+   * in one process, since the old code awaited between the read and the write)
+   * could each read the same row and the second write would undo the first
+   * writer's field. IMMEDIATE takes SQLite's write lock before the read, so a
+   * second writer waits (better-sqlite3's 5 s busy timeout) and then reads the
+   * row as the first one left it. `fn` must be synchronous.
+   */
+  private atomic<T>(fn: () => T): T {
+    return this.db.transaction(fn).immediate();
+  }
+
+  /** One row by id, mapped, read on the current connection (inside atomic()). */
+  private rowById<T>(table: string, id: string, map: (r: any) => T): T | undefined {
+    const row = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as any;
+    return row ? map(row) : undefined;
+  }
+
   // Settings
   async getSetting(key: string): Promise<Settings | undefined> {
     const row = this.db.prepare('SELECT * FROM settings WHERE key = ?').get(key) as any;
@@ -85,6 +106,10 @@ export class DbStorage implements IStorage {
   }
 
   async upsertSetting(setting: InsertSettings): Promise<Settings> {
+    return this.atomic(() => this.upsertSettingSync(setting));
+  }
+
+  private upsertSettingSync(setting: InsertSettings): Settings {
     const now = new Date().toISOString();
     const existing = this.db.prepare('SELECT id FROM settings WHERE key = ?').get(setting.key) as any;
     if (existing) {
@@ -125,7 +150,11 @@ export class DbStorage implements IStorage {
   }
 
   async updateMission(id: string, mission: Partial<InsertMission>): Promise<Mission | undefined> {
-    const existing = await this.getMission(id);
+    return this.atomic(() => this.updateMissionSync(id, mission));
+  }
+
+  private updateMissionSync(id: string, mission: Partial<InsertMission>): Mission | undefined {
+    const existing = this.rowById('missions', id, rowToMission);
     if (!existing) return undefined;
     const updated = { ...existing, ...mission, updatedAt: new Date().toISOString() };
     this.db.prepare(
@@ -158,9 +187,13 @@ export class DbStorage implements IStorage {
   }
 
   async updateWaypoint(id: string, waypoint: Partial<InsertWaypoint>): Promise<Waypoint | undefined> {
-    const existing = this.db.prepare('SELECT * FROM waypoints WHERE id = ?').get(id) as any;
+    return this.atomic(() => this.updateWaypointSync(id, waypoint));
+  }
+
+  private updateWaypointSync(id: string, waypoint: Partial<InsertWaypoint>): Waypoint | undefined {
+    const existing = this.rowById('waypoints', id, rowToWaypoint);
     if (!existing) return undefined;
-    const updated = { ...rowToWaypoint(existing), ...waypoint };
+    const updated = { ...existing, ...waypoint };
     this.db.prepare(
       'UPDATE waypoints SET missionId = ?, "order" = ?, latitude = ?, longitude = ?, altitude = ?, speed = ?, action = ?, actionParams = ?, address = ? WHERE id = ?'
     ).run(updated.missionId, updated.order, updated.latitude, updated.longitude, updated.altitude, updated.speed ?? null, updated.action ?? null, json(updated.actionParams), updated.address ?? null, id);
@@ -270,7 +303,11 @@ export class DbStorage implements IStorage {
   }
 
   async updateFlightSession(id: string, updates: Partial<FlightSession>): Promise<FlightSession | undefined> {
-    const existing = await this.getFlightSession(id);
+    return this.atomic(() => this.updateFlightSessionSync(id, updates));
+  }
+
+  private updateFlightSessionSync(id: string, updates: Partial<FlightSession>): FlightSession | undefined {
+    const existing = this.rowById('flight_sessions', id, rowToFlightSession);
     if (!existing) return undefined;
     const updated = { ...existing, ...updates };
     this.db.prepare(
@@ -293,10 +330,9 @@ export class DbStorage implements IStorage {
   }
 
   async endFlightSession(id: string, stats?: { maxAltitude?: number; totalDistance?: number; totalFlightTime?: number }): Promise<FlightSession | undefined> {
-    const existing = await this.getFlightSession(id);
-    if (!existing) return undefined;
-    const updated = { ...existing, status: 'completed' as const, endTime: new Date().toISOString(), ...stats };
-    return this.updateFlightSession(id, updated);
+    return this.atomic(() =>
+      this.updateFlightSessionSync(id, { status: 'completed' as const, endTime: new Date().toISOString(), ...stats }),
+    );
   }
 
   async deleteFlightSession(id: string): Promise<void> {
@@ -327,16 +363,11 @@ export class DbStorage implements IStorage {
     const id = generateId();
     const timestamp = new Date().toISOString();
     const newData: MotorTelemetry = { id, ...telemetry, timestamp } as MotorTelemetry;
+    const t = telemetry as Record<string, number | null | undefined>;
+    const cols = ["motorCount", ...MOTOR_TELEMETRY_COLUMNS, "escTemp", "cpuTemp", "vibrationX", "vibrationY", "vibrationZ"];
     this.db.prepare(
-      `INSERT INTO motor_telemetry (id, timestamp, motor1Rpm, motor2Rpm, motor3Rpm, motor4Rpm, motor1Temp, motor2Temp, motor3Temp, motor4Temp,
-        motor1Current, motor2Current, motor3Current, motor4Current, escTemp, cpuTemp, vibrationX, vibrationY, vibrationZ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id, timestamp,
-      telemetry.motor1Rpm ?? null, telemetry.motor2Rpm ?? null, telemetry.motor3Rpm ?? null, telemetry.motor4Rpm ?? null,
-      telemetry.motor1Temp ?? null, telemetry.motor2Temp ?? null, telemetry.motor3Temp ?? null, telemetry.motor4Temp ?? null,
-      telemetry.motor1Current ?? null, telemetry.motor2Current ?? null, telemetry.motor3Current ?? null, telemetry.motor4Current ?? null,
-      telemetry.escTemp ?? null, telemetry.cpuTemp ?? null, telemetry.vibrationX ?? null, telemetry.vibrationY ?? null, telemetry.vibrationZ ?? null
-    );
+      `INSERT INTO motor_telemetry (id, timestamp, ${cols.join(", ")}) VALUES (?, ?, ${cols.map(() => "?").join(", ")})`
+    ).run(id, timestamp, ...cols.map((c) => t[c] ?? null));
     return newData;
   }
 
@@ -349,6 +380,11 @@ export class DbStorage implements IStorage {
 
   // Camera Settings (scoped by droneId)
   async getCameraSettings(droneId?: string): Promise<CameraSettings | undefined> {
+    // Creating the default row is a check-then-insert: one transaction (DB-RMW).
+    return this.atomic(() => this.cameraSettingsSync(droneId));
+  }
+
+  private cameraSettingsSync(droneId?: string): CameraSettings | undefined {
     const drId = String(droneId || "").trim() || null;
     const row = this.db.prepare(
       'SELECT * FROM camera_settings WHERE (droneId IS NULL AND ? IS NULL) OR droneId = ? LIMIT 1'
@@ -379,8 +415,12 @@ export class DbStorage implements IStorage {
   }
 
   async updateCameraSettings(settings: Partial<InsertCameraSettings>, droneId?: string): Promise<CameraSettings> {
+    return this.atomic(() => this.updateCameraSettingsSync(settings, droneId));
+  }
+
+  private updateCameraSettingsSync(settings: Partial<InsertCameraSettings>, droneId?: string): CameraSettings {
     const drId = String(droneId || "").trim() || null;
-    const existing = await this.getCameraSettings(droneId);
+    const existing = this.cameraSettingsSync(droneId);
     if (!existing && drId) {
       const defaults: CameraSettings = {
         id: generateId(),
@@ -456,50 +496,103 @@ export class DbStorage implements IStorage {
     };
     this.db.prepare(
       `INSERT INTO drones (id, name, callsign, model, status, connectionType, connectionString, latitude, longitude, altitude, heading, batteryPercent, signalStrength,
-        gpsStatus, currentMissionId, currentWaypointIndex, geofenceEnabled, geofenceData, motorCount, hasGripper, hasCamera, hasThermal, hasLidar, maxSpeed, maxAltitude, rtlAltitude, createdAt, updatedAt, lastSeen)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        gpsStatus, currentMissionId, currentWaypointIndex, geofenceEnabled, geofenceData, motorCount, hasGripper, hasCamera, hasThermal, hasLidar, maxSpeed, maxAltitude, rtlAltitude, hardwareProfile, createdAt, updatedAt, lastSeen)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       d.id, d.name, d.callsign, d.model, d.status, d.connectionType ?? null, d.connectionString ?? null,
       d.latitude ?? null, d.longitude ?? null, d.altitude ?? null, d.heading ?? null, d.batteryPercent ?? null, d.signalStrength ?? null,
       d.gpsStatus, d.currentMissionId ?? null, d.currentWaypointIndex ?? null, d.geofenceEnabled ? 1 : 0, json(d.geofenceData),
       d.motorCount, d.hasGripper ? 1 : 0, d.hasCamera ? 1 : 0, d.hasThermal ? 1 : 0, d.hasLidar ? 1 : 0,
-      d.maxSpeed, d.maxAltitude, d.rtlAltitude, d.createdAt, d.updatedAt, d.lastSeen ?? null
+      d.maxSpeed, d.maxAltitude, d.rtlAltitude, json(d.hardwareProfile ?? null), d.createdAt, d.updatedAt, d.lastSeen ?? null
     );
     this.markSyncPending();
     return d;
   }
 
   async updateDrone(id: string, drone: Partial<InsertDrone>): Promise<Drone | undefined> {
-    const existing = await this.getDrone(id);
+    return this.atomic(() => this.updateDroneSync(id, drone));
+  }
+
+  private updateDroneSync(id: string, drone: Partial<InsertDrone>): Drone | undefined {
+    const existing = this.rowById('drones', id, rowToDrone);
     if (!existing) return undefined;
     const updated = { ...existing, ...drone, updatedAt: new Date().toISOString() };
     this.db.prepare(
       `UPDATE drones SET name = ?, callsign = ?, model = ?, status = ?, connectionType = ?, connectionString = ?, latitude = ?, longitude = ?, altitude = ?, heading = ?,
         batteryPercent = ?, signalStrength = ?, gpsStatus = ?, currentMissionId = ?, currentWaypointIndex = ?, geofenceEnabled = ?, geofenceData = ?,
-        motorCount = ?, hasGripper = ?, hasCamera = ?, hasThermal = ?, hasLidar = ?, maxSpeed = ?, maxAltitude = ?, rtlAltitude = ?, updatedAt = ?, lastSeen = ? WHERE id = ?`
+        motorCount = ?, hasGripper = ?, hasCamera = ?, hasThermal = ?, hasLidar = ?, maxSpeed = ?, maxAltitude = ?, rtlAltitude = ?, hardwareProfile = ?, updatedAt = ?, lastSeen = ? WHERE id = ?`
     ).run(
       updated.name, updated.callsign, updated.model, updated.status, updated.connectionType ?? null, updated.connectionString ?? null,
       updated.latitude ?? null, updated.longitude ?? null, updated.altitude ?? null, updated.heading ?? null,
       updated.batteryPercent ?? null, updated.signalStrength ?? null, updated.gpsStatus ?? 'no_fix',
       updated.currentMissionId ?? null, updated.currentWaypointIndex ?? null, updated.geofenceEnabled ? 1 : 0, json(updated.geofenceData),
       updated.motorCount ?? 4, updated.hasGripper ? 1 : 0, updated.hasCamera ? 1 : 0, updated.hasThermal ? 1 : 0, updated.hasLidar ? 1 : 0,
-      updated.maxSpeed ?? 15, updated.maxAltitude ?? 120, updated.rtlAltitude ?? 50, updated.updatedAt, updated.lastSeen ?? null, id
+      updated.maxSpeed ?? 15, updated.maxAltitude ?? 120, updated.rtlAltitude ?? 50, json(updated.hardwareProfile ?? null), updated.updatedAt, updated.lastSeen ?? null, id
     );
     this.markSyncPending();
     return updated;
   }
 
   async updateDroneLocation(id: string, latitude: number, longitude: number, altitude: number, heading: number): Promise<Drone | undefined> {
-    const existing = await this.getDrone(id);
-    if (!existing) return undefined;
-    this.db.prepare('UPDATE drones SET latitude = ?, longitude = ?, altitude = ?, heading = ?, updatedAt = ? WHERE id = ?')
-      .run(latitude, longitude, altitude, heading, new Date().toISOString(), id);
-    this.markSyncPending();
-    return { ...existing, latitude, longitude, altitude, heading, updatedAt: new Date().toISOString() };
+    // Writes only the location columns; the transaction makes the returned row the one written.
+    return this.atomic(() => {
+      const existing = this.rowById('drones', id, rowToDrone);
+      if (!existing) return undefined;
+      const updatedAt = new Date().toISOString();
+      // lastSeen as well, as FileStorage does: a location report means the drone was seen.
+      this.db.prepare('UPDATE drones SET latitude = ?, longitude = ?, altitude = ?, heading = ?, lastSeen = ?, updatedAt = ? WHERE id = ?')
+        .run(latitude, longitude, altitude, heading, updatedAt, updatedAt, id);
+      this.markSyncPending();
+      return { ...existing, latitude, longitude, altitude, heading, lastSeen: updatedAt, updatedAt };
+    });
   }
 
   async deleteDrone(id: string): Promise<void> {
     this.db.prepare('DELETE FROM drones WHERE id = ?').run(id);
+    this.markSyncPending();
+  }
+
+  // Operations records (customers, aircraft, pilots, batteries, maintenance).
+  // Column names are the schema's field names (opsFieldNames), never user input.
+  async listOpsRecords<K extends OpsKind>(kind: K): Promise<OpsRecordTypes[K][]> {
+    const rows = this.db.prepare(`SELECT * FROM ${OPS_STORES[kind].table}`).all() as OpsRecordTypes[K][];
+    return sortOpsRecords(kind, rows);
+  }
+
+  async createOpsRecord<K extends OpsKind>(kind: K, data: OpsInsertTypes[K]): Promise<OpsRecordTypes[K]> {
+    const created = newOpsRecord<K>(generateId(), data);
+    const columns = ["id", ...opsFieldNames(kind), "createdAt", "updatedAt"];
+    const values = columns.map((column) => (created as Record<string, unknown>)[column] ?? null);
+    this.db
+      .prepare(`INSERT INTO ${OPS_STORES[kind].table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
+      .run(...values);
+    this.markSyncPending();
+    return created;
+  }
+
+  async updateOpsRecord<K extends OpsKind>(kind: K, id: string, changes: Partial<OpsInsertTypes[K]>): Promise<OpsRecordTypes[K] | undefined> {
+    const { table } = OPS_STORES[kind];
+    return this.atomic(() => {
+      const existing = this.rowById(table, id, (row) => row as OpsRecordTypes[K]);
+      if (!existing) return undefined;
+      const updated = applyOpsUpdate(kind, existing, changes);
+      const columns = [...opsFieldNames(kind), "updatedAt"];
+      const values = columns.map((column) => (updated as Record<string, unknown>)[column] ?? null);
+      this.db.prepare(`UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(", ")} WHERE id = ?`).run(...values, id);
+      this.markSyncPending();
+      return updated;
+    });
+  }
+
+  async deleteOpsRecord(kind: OpsKind, id: string): Promise<void> {
+    this.atomic(() => {
+      if (kind === "aircraft") {
+        this.db
+          .prepare(`UPDATE ${OPS_STORES.batteries.table} SET aircraftId = NULL, updatedAt = ? WHERE aircraftId = ?`)
+          .run(new Date().toISOString(), id);
+      }
+      this.db.prepare(`DELETE FROM ${OPS_STORES[kind].table} WHERE id = ?`).run(id);
+    });
     this.markSyncPending();
   }
 
@@ -550,7 +643,11 @@ export class DbStorage implements IStorage {
   }
 
   async updateMediaAsset(id: string, asset: Partial<InsertMediaAsset>): Promise<MediaAsset | undefined> {
-    const existing = await this.getMediaAsset(id);
+    return this.atomic(() => this.updateMediaAssetSync(id, asset));
+  }
+
+  private updateMediaAssetSync(id: string, asset: Partial<InsertMediaAsset>): MediaAsset | undefined {
+    const existing = this.rowById('media_assets', id, rowToMediaAsset);
     if (!existing) return undefined;
     const updated = { ...existing, ...asset };
     this.db.prepare(
@@ -579,8 +676,8 @@ export class DbStorage implements IStorage {
 
   async getPendingBacklog(droneId?: string): Promise<OfflineBacklog[]> {
     const rows = droneId
-      ? this.db.prepare('SELECT * FROM offline_backlog WHERE syncStatus = ? AND droneId = ?').all('pending', droneId) as any[]
-      : this.db.prepare('SELECT * FROM offline_backlog WHERE syncStatus = ?').all('pending') as any[];
+      ? this.db.prepare('SELECT * FROM offline_backlog WHERE syncStatus = ? AND droneId = ? ORDER BY priority DESC').all('pending', droneId) as any[]
+      : this.db.prepare('SELECT * FROM offline_backlog WHERE syncStatus = ? ORDER BY priority DESC').all('pending') as any[];
     return rows.map(rowToOfflineBacklog);
   }
 
@@ -596,7 +693,11 @@ export class DbStorage implements IStorage {
   }
 
   async updateBacklogItem(id: string, item: Partial<InsertOfflineBacklog>): Promise<OfflineBacklog | undefined> {
-    const existing = await this.getBacklogItem(id);
+    return this.atomic(() => this.updateBacklogItemSync(id, item));
+  }
+
+  private updateBacklogItemSync(id: string, item: Partial<InsertOfflineBacklog>): OfflineBacklog | undefined {
+    const existing = this.rowById('offline_backlog', id, rowToOfflineBacklog);
     if (!existing) return undefined;
     const updated = { ...existing, ...item };
     this.db.prepare(
@@ -671,30 +772,34 @@ export class DbStorage implements IStorage {
     const timestamp = new Date().toISOString();
     const m: UserMessage = { id, ...message, timestamp, editedAt: null, deleted: false };
     this.db.prepare(
-      'INSERT INTO messages (id, senderId, senderName, senderRole, recipientId, recipientName, recipients, content, originalContent, timestamp, editedAt, deleted, deletedAt, deletedBy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO messages (id, senderId, senderName, senderRole, recipientId, recipientName, recipients, content, originalContent, timestamp, editedAt, deleted, deletedAt, deletedBy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, message.senderId, message.senderName, message.senderRole, message.recipientId ?? null, message.recipientName ?? null, json(message.recipients), message.content, message.originalContent ?? null, timestamp, null, 0, null, null);
     this.markSyncPending();
     return m;
   }
 
   async updateMessage(id: string, content: string): Promise<UserMessage | undefined> {
-    const existing = await this.getMessageById(id);
-    if (!existing) return undefined;
-    const originalContent = existing.originalContent ?? existing.content;
-    this.db.prepare('UPDATE messages SET content = ?, originalContent = ?, editedAt = ? WHERE id = ?')
-      .run(content, originalContent, new Date().toISOString(), id);
-    this.markSyncPending();
-    return { ...existing, content, originalContent, editedAt: new Date().toISOString() };
+    return this.atomic(() => {
+      const existing = this.rowById('messages', id, rowToUserMessage);
+      if (!existing) return undefined;
+      const originalContent = existing.originalContent ?? existing.content;
+      const editedAt = new Date().toISOString();
+      this.db.prepare('UPDATE messages SET content = ?, originalContent = ?, editedAt = ? WHERE id = ?')
+        .run(content, originalContent, editedAt, id);
+      this.markSyncPending();
+      return { ...existing, content, originalContent, editedAt };
+    });
   }
 
   async deleteMessage(id: string, deletedBy?: string): Promise<void> {
-    const existing = await this.getMessageById(id);
-    if (existing) {
+    this.atomic(() => {
+      const existing = this.rowById('messages', id, rowToUserMessage);
+      if (!existing) return;
       const originalContent = existing.originalContent ?? existing.content;
       this.db.prepare('UPDATE messages SET content = ?, originalContent = ?, deleted = ?, deletedAt = ?, deletedBy = ? WHERE id = ?')
         .run('[Message deleted]', originalContent, 1, new Date().toISOString(), deletedBy ?? null, id);
       this.markSyncPending();
-    }
+    });
   }
 
   async syncMessagesToSheets(messages: UserMessage[]): Promise<void> {
@@ -825,28 +930,19 @@ function rowToFlightSession(r: any): FlightSession {
   };
 }
 
+// motor1Rpm..motor8Rpm, motor1Temp.., motor1Current.. (migration 009 added 5-8).
+const MOTOR_TELEMETRY_COLUMNS = (["Rpm", "Temp", "Current"] as const).flatMap((k) =>
+  [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `motor${n}${k}`),
+);
+
 function rowToMotorTelemetry(r: any): MotorTelemetry {
-  return {
-    id: r.id,
-    timestamp: r.timestamp,
-    motor1Rpm: r.motor1Rpm,
-    motor2Rpm: r.motor2Rpm,
-    motor3Rpm: r.motor3Rpm,
-    motor4Rpm: r.motor4Rpm,
-    motor1Temp: r.motor1Temp,
-    motor2Temp: r.motor2Temp,
-    motor3Temp: r.motor3Temp,
-    motor4Temp: r.motor4Temp,
-    motor1Current: r.motor1Current,
-    motor2Current: r.motor2Current,
-    motor3Current: r.motor3Current,
-    motor4Current: r.motor4Current,
-    escTemp: r.escTemp,
-    cpuTemp: r.cpuTemp,
-    vibrationX: r.vibrationX,
-    vibrationY: r.vibrationY,
-    vibrationZ: r.vibrationZ,
-  };
+  const out: Record<string, unknown> = { id: r.id, timestamp: r.timestamp };
+  // Older rows (before migration 009) have no motorCount/motor5-8: left out, as before.
+  for (const c of ["motorCount", ...MOTOR_TELEMETRY_COLUMNS]) {
+    if (r[c] !== undefined && (r[c] !== null || !/^motor[5-8]|^motorCount$/.test(c))) out[c] = r[c];
+  }
+  for (const c of ["escTemp", "cpuTemp", "vibrationX", "vibrationY", "vibrationZ"]) out[c] = r[c];
+  return out as MotorTelemetry;
 }
 
 function rowToCameraSettings(r: any): CameraSettings {
@@ -863,7 +959,7 @@ function rowToCameraSettings(r: any): CameraSettings {
     thermalResolution: r.thermalResolution,
     lens: r.lens,
     streamUrl: r.streamUrl,
-    streamEnabled: r.streamEnabled ?? false,
+    streamEnabled: Boolean(r.streamEnabled),
     recordingEnabled: Boolean(r.recordingEnabled),
     updatedAt: r.updatedAt,
   };
@@ -897,6 +993,7 @@ function rowToDrone(r: any): Drone {
     maxSpeed: r.maxSpeed ?? 15,
     maxAltitude: r.maxAltitude ?? 120,
     rtlAltitude: r.rtlAltitude ?? 50,
+    hardwareProfile: parseJson(r.hardwareProfile),
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     lastSeen: r.lastSeen,

@@ -54,6 +54,11 @@ async function getOrCreateMouseFolder(): Promise<string> {
   return mouseFolderId;
 }
 
+/** A value for a single-quoted Drive query string: backslash and quote escaped, so a name cannot change the query. */
+export function driveQueryString(v: string): string {
+  return String(v).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
 // Get or create a session subfolder
 async function getOrCreateSessionFolder(sessionId: string, sessionName: string): Promise<string> {
   const drive = await getGoogleDriveClient();
@@ -63,7 +68,7 @@ async function getOrCreateSessionFolder(sessionId: string, sessionName: string):
   
   // Search for existing session folder
   const searchRes = await drive.files.list({
-    q: `name='${folderName}' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    q: `name='${driveQueryString(folderName)}' and '${driveQueryString(parentFolderId)}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
     spaces: 'drive',
     fields: 'files(id, name)'
   });

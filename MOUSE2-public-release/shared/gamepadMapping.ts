@@ -1,5 +1,5 @@
 // Gamepad / joystick mapping shared between the input-config UI in
-// SettingsPanel and the live polling loop in ControlDeck.
+// SettingsPanel and the live polling loop in GamepadController.
 //
 // The browser's Gamepad API exposes a "standard" mapping (Xbox, PS4/5,
 // Logitech F310, generic HID via Bluetooth or USB). Indices below follow that
@@ -8,6 +8,11 @@
 // Critical controls (arm, disarm, RTH, emergency stop) always have a default
 // binding. The UI lets the operator re-assign them but never delete them — see
 // `isCriticalAction`.
+//
+// Only actions the server can carry out are listed. Camera snapshot and video
+// record are browser-side features of the video panel with no server command,
+// so they are not offered here (an old saved mapping that still has them is
+// ignored by `normalizeMapping`).
 
 export type GamepadActionId =
   // Critical (always bound)
@@ -20,10 +25,8 @@ export type GamepadActionId =
   | "loiter_mode"
   | "stabilize_mode"
   | "altitude_hold_mode"
-  // Payload / camera
+  // Payload / gimbal
   | "gripper_toggle"
-  | "camera_snapshot"
-  | "record_toggle"
   | "gimbal_recenter"
   // Axes
   | "axis_roll"
@@ -76,7 +79,7 @@ export const GAMEPAD_ACTIONS: readonly GamepadActionMeta[] = [
     group: "critical",
     critical: true,
     default: { kind: "button", index: 8 }, // Back / Select
-    description: "Cut motors immediately. Sends DISARM regardless of state.",
+    description: "Send ABORT: the vehicle switches to its emergency recovery mode (LAND by default). Works in flight, unlike a plain disarm.",
   },
   {
     id: "return_to_home",
@@ -84,7 +87,7 @@ export const GAMEPAD_ACTIONS: readonly GamepadActionMeta[] = [
     group: "critical",
     critical: true,
     default: { kind: "button", index: 3 }, // Y / Triangle
-    description: "Trigger return-to-base. Requires home location set.",
+    description: "Send RTL: fly back to the launch/home point the autopilot recorded (not the base set in Settings).",
   },
   {
     id: "takeoff",
@@ -129,25 +132,11 @@ export const GAMEPAD_ACTIONS: readonly GamepadActionMeta[] = [
     description: "Open or close the gripper. Edge-triggered.",
   },
   {
-    id: "camera_snapshot",
-    label: "Camera snapshot",
-    group: "payload",
-    default: { kind: "button", index: 2 }, // X / Square
-    description: "Capture a still image from the gimbal camera.",
-  },
-  {
-    id: "record_toggle",
-    label: "Record video toggle",
-    group: "payload",
-    default: { kind: "button", index: 5 }, // RB
-    description: "Start/stop recording the gimbal video stream.",
-  },
-  {
     id: "gimbal_recenter",
     label: "Gimbal recenter",
     group: "payload",
     default: { kind: "button", index: 11 }, // RS-click
-    description: "Recenter the gimbal to forward-facing.",
+    description: "Point the gimbal straight ahead (pitch 0, yaw 0).",
   },
   {
     id: "axis_roll",

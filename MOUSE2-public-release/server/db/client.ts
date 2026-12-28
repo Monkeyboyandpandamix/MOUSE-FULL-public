@@ -1,8 +1,9 @@
 import Database from 'better-sqlite3';
 import * as path from 'path';
 import * as fs from 'fs';
+import { resolveDataDir } from "../dataDir";
 
-const DATA_DIR = process.env.DATA_DIR || './data';
+const DATA_DIR = resolveDataDir();
 const DB_PATH = path.join(DATA_DIR, 'mouse_gcs.db');
 
 let db: Database.Database | null = null;

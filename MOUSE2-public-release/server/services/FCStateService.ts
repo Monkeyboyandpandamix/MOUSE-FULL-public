@@ -1,13 +1,31 @@
 import { getDb } from "../db/client.js";
 
+export interface AppliedRecord {
+  hash: string;
+  appliedAt: string | null;
+  appliedBy: string | null;
+}
+
 export interface FCAppliedState {
   droneId: string;
   missionHash: string | null;
   fenceHash: string | null;
   profileHash: string | null;
+  /** Most recent write of any kind. */
   appliedAt: string;
   appliedBy: string | null;
+  /** Per kind (FC-STATE-TIME): a fence upload no longer overwrites who applied the mission. */
+  mission: AppliedRecord | null;
+  fence: AppliedRecord | null;
+  profile: AppliedRecord | null;
 }
+
+type Kind = "mission" | "fence" | "profile";
+
+const perKind = (row: any, kind: Kind): AppliedRecord | null =>
+  row[`${kind}Hash`] == null
+    ? null
+    : { hash: row[`${kind}Hash`], appliedAt: row[`${kind}AppliedAt`] ?? null, appliedBy: row[`${kind}AppliedBy`] ?? null };
 
 export class FCStateService {
   private get db() {
@@ -24,36 +42,39 @@ export class FCStateService {
       profileHash: row.profileHash,
       appliedAt: row.appliedAt,
       appliedBy: row.appliedBy,
+      mission: perKind(row, "mission"),
+      fence: perKind(row, "fence"),
+      profile: perKind(row, "profile"),
     };
   }
 
-  recordMissionApplied(droneId: string, missionHash: string, appliedBy?: string): void {
+  private record(kind: Kind, droneId: string, hash: string, appliedBy?: string): void {
     const now = new Date().toISOString();
-    const existing = this.db.prepare("SELECT droneId FROM fc_applied_state WHERE droneId = ?").get(droneId);
-    if (existing) {
-      this.db.prepare("UPDATE fc_applied_state SET missionHash = ?, appliedAt = ?, appliedBy = ? WHERE droneId = ?").run(missionHash, now, appliedBy ?? null, droneId);
-    } else {
-      this.db.prepare("INSERT INTO fc_applied_state (droneId, missionHash, fenceHash, profileHash, appliedAt, appliedBy) VALUES (?, ?, ?, ?, ?, ?)").run(droneId, missionHash, null, null, now, appliedBy ?? null);
-    }
+    const by = appliedBy ?? null;
+    // Column names come from the fixed Kind union, never from input.
+    this.db
+      .prepare(
+        `INSERT INTO fc_applied_state (droneId, ${kind}Hash, ${kind}AppliedAt, ${kind}AppliedBy, appliedAt, appliedBy)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(droneId) DO UPDATE SET
+           ${kind}Hash = excluded.${kind}Hash,
+           ${kind}AppliedAt = excluded.${kind}AppliedAt,
+           ${kind}AppliedBy = excluded.${kind}AppliedBy,
+           appliedAt = excluded.appliedAt,
+           appliedBy = excluded.appliedBy`,
+      )
+      .run(droneId, hash, now, by, now, by);
+  }
+
+  recordMissionApplied(droneId: string, missionHash: string, appliedBy?: string): void {
+    this.record("mission", droneId, missionHash, appliedBy);
   }
 
   recordFenceApplied(droneId: string, fenceHash: string, appliedBy?: string): void {
-    const now = new Date().toISOString();
-    const existing = this.db.prepare("SELECT droneId FROM fc_applied_state WHERE droneId = ?").get(droneId);
-    if (existing) {
-      this.db.prepare("UPDATE fc_applied_state SET fenceHash = ?, appliedAt = ?, appliedBy = ? WHERE droneId = ?").run(fenceHash, now, appliedBy ?? null, droneId);
-    } else {
-      this.db.prepare("INSERT INTO fc_applied_state (droneId, missionHash, fenceHash, profileHash, appliedAt, appliedBy) VALUES (?, ?, ?, ?, ?, ?)").run(droneId, null, fenceHash, null, now, appliedBy ?? null);
-    }
+    this.record("fence", droneId, fenceHash, appliedBy);
   }
 
   recordProfileApplied(droneId: string, profileHash: string, appliedBy?: string): void {
-    const now = new Date().toISOString();
-    const existing = this.db.prepare("SELECT droneId FROM fc_applied_state WHERE droneId = ?").get(droneId);
-    if (existing) {
-      this.db.prepare("UPDATE fc_applied_state SET profileHash = ?, appliedAt = ?, appliedBy = ? WHERE droneId = ?").run(profileHash, now, appliedBy ?? null, droneId);
-    } else {
-      this.db.prepare("INSERT INTO fc_applied_state (droneId, missionHash, fenceHash, profileHash, appliedAt, appliedBy) VALUES (?, ?, ?, ?, ?, ?)").run(droneId, null, null, profileHash, now, appliedBy ?? null);
-    }
+    this.record("profile", droneId, profileHash, appliedBy);
   }
 }

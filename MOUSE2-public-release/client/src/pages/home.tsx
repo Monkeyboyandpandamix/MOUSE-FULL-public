@@ -2,21 +2,21 @@ import { useState, useEffect, lazy, Suspense, type ComponentType } from "react";
 import { toast as sonnerToast } from "sonner";
 import { TopBar } from "@/components/layout/TopBar";
 import { Sidebar } from "@/components/layout/Sidebar";
-import { AutoStabilizationController } from "@/components/controls/AutoStabilizationController";
-import { MLStabilizationEngine } from "@/components/controls/MLStabilizationEngine";
 import { SensorAnomalyMonitor } from "@/components/controls/SensorAnomalyMonitor";
-import { StabilizationActuatorBridge } from "@/components/controls/StabilizationActuatorBridge";
 import { EmergencyProtocolController } from "@/components/controls/EmergencyProtocolController";
+import { GamepadController } from "@/components/controls/GamepadController";
 import { GpsDeniedNavigationController } from "@/components/navigation/GpsDeniedNavigationController";
 import { MLNavigationEngine } from "@/components/navigation/MLNavigationEngine";
 import { DeviceContextBanner } from "@/components/layout/DeviceContextBanner";
+import { PanelErrorBoundary } from "@/components/layout/PanelErrorBoundary";
 import { useDeviceContext } from "@/hooks/useDeviceContext";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { AlertTriangle, X, Eye, ArrowLeft, Cpu } from "lucide-react";
+import { AlertTriangle, X, Cpu } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MappingPanel, PriorMappingCaptures } from "@/components/panels/MappingPanel";
 import type { Drone } from "@shared/schema";
 import { useAppState } from "@/contexts/AppStateContext";
 
@@ -58,6 +58,7 @@ const TrackingPanel = lazyWithRetry(() => import("@/components/panels/TrackingPa
 const SpeakerPanel = lazyWithRetry(() => import("@/components/panels/SpeakerPanel").then(m => ({ default: m.SpeakerPanel })), "speaker");
 const FlightLogsPanel = lazyWithRetry(() => import("@/components/panels/FlightLogsPanel").then(m => ({ default: m.FlightLogsPanel })), "logs");
 const FlightLogbookPanel = lazyWithRetry(() => import("@/components/panels/FlightLogbookPanel").then(m => ({ default: m.FlightLogbookPanel })), "logbook");
+const OperationsCenterPanel = lazyWithRetry(() => import("@/components/panels/OperationsCenterPanel").then(m => ({ default: m.OperationsCenterPanel })), "operations");
 const BME688Panel = lazyWithRetry(() => import("@/components/panels/BME688Panel"), "environment");
 const AutomationPanel = lazyWithRetry(() => import("@/components/panels/AutomationPanel").then(m => ({ default: m.AutomationPanel })), "automation");
 const TerminalCommandsPanel = lazyWithRetry(() => import("@/components/panels/TerminalCommandsPanel").then(m => ({ default: m.TerminalCommandsPanel })), "terminal");
@@ -88,79 +89,7 @@ interface SystemError {
   timestamp: Date;
 }
 
-interface Mapping3DStatus {
-  active: boolean;
-  framesCaptured: number;
-  coveragePercent: number;
-  confidence: number;
-  distanceEstimate: number;
-  lastFrameAt: string | null;
-  lastModelPath: string | null;
-  lastModelGeneratedAt: string | null;
-}
-
 const MOVED_TO_SETTINGS_TABS = new Set(["modesetup", "mavtools", "rtk", "plugins", "mp-parity", "vehiclesetup"]);
-
-function PriorMappingCaptures() {
-  type MediaItem = { id: string; filename: string; storagePath?: string | null; capturedAt?: string; type?: string };
-  const [items, setItems] = useState<MediaItem[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/media", { credentials: "include" })
-      .then((r) => r.json())
-      .then((data) => {
-        if (cancelled) return;
-        const list = Array.isArray(data) ? data : [];
-        const photos = list
-          .filter((a: any) => String(a?.type || "").toLowerCase() === "photo" || String(a?.mimeType || "").startsWith("image/"))
-          .slice(0, 24);
-        setItems(photos);
-      })
-      .catch(() => setItems([]));
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return (
-    <div className="p-3 sm:p-4 bg-card rounded-lg border border-border">
-      <h3 className="text-base sm:text-lg font-bold mb-2 flex items-center gap-2">
-        <span className="w-2 h-2 bg-amber-500 rounded-full" />
-        Prior Captures ({items.length})
-      </h3>
-      {items.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No captures yet — fly nadir passes to populate this gallery.</p>
-      ) : (
-        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-          {items.map((it) => (
-            <div
-              key={it.id}
-              className="aspect-square rounded border border-border overflow-hidden bg-black/40 group relative"
-              data-testid={`mapping-capture-${it.id}`}
-            >
-              {it.storagePath ? (
-                <img
-                  src={it.storagePath.startsWith("http") || it.storagePath.startsWith("/") ? it.storagePath : `/${it.storagePath}`}
-                  alt={it.filename}
-                  className="w-full h-full object-cover"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).style.display = "none";
-                  }}
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-[10px] text-muted-foreground">
-                  {it.filename}
-                </div>
-              )}
-              <div className="absolute inset-x-0 bottom-0 bg-black/60 text-white text-[9px] px-1 py-0.5 truncate opacity-0 group-hover:opacity-100">
-                {it.filename}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 export default function Home() {
   const { isLoggedIn, selectedDrone, selectDrone } = useAppState();
@@ -172,17 +101,6 @@ export default function Home() {
   const [previewMode, setPreviewMode] = useState(false);
   const isOnboard = deviceContext.isOnboard;
   const runtimeConfigLoaded = deviceContext.runtimeConfigLoaded;
-  const [mappingStatus, setMappingStatus] = useState<Mapping3DStatus>({
-    active: true,
-    framesCaptured: 0,
-    coveragePercent: 0,
-    confidence: 0,
-    distanceEstimate: 0,
-    lastFrameAt: null,
-    lastModelPath: null,
-    lastModelGeneratedAt: null,
-  });
-  const [mappingBusy, setMappingBusy] = useState(false);
   const [showPageHelp, setShowPageHelp] = useState(false);
   const pageHelp: Record<string, { title: string; body: string }> = {
     map: { title: "Live Map", body: "Center on drone/operator with the zoom controls. FAA overlays are on by default — toggle them in the layer menu (top-right). Drone position, heading, and breadcrumbs update from live telemetry." },
@@ -192,6 +110,7 @@ export default function Home() {
     payload: { title: "Payload / Speaker", body: "Open or close the gripper, run pickup/drop sequences, or start a live broadcast from your microphone to the drone speaker. Audio uses your selected mic and streams as Opus chunks while the broadcast is active." },
     feeds: { title: "Camera & Sensor Feeds", body: "View the live camera, switch between thermal/main, capture stills, kick off a 3D reconstruction from collected frames, and review BME688 environment readings." },
     logs: { title: "Flight Logs", body: "Browse session replays on the map with synchronized telemetry charts. Export per-flight CSV bundles or download the original DataFlash logs for offline analysis." },
+    operations: { title: "Operations", body: "Keep customer, fleet aircraft, pilot, battery and maintenance records next to your missions. Viewing needs Flight Recorder access; adding or changing records needs System Settings. The optional AI brief uses a local Ollama server configured in this panel." },
     logbook: { title: "Pilot Logbook", body: "Track FAA Part 107 currency: log flights, review hours/landings totals, and export logbook entries as PDF/CSV for recordkeeping." },
     environment: { title: "Environment (BME688)", body: "Watch live temperature, humidity, pressure, IAQ, and gas resistance from the BME688 sensor. Trends update from the onboard reading stream." },
     scripts: { title: "Automation Recipes", body: "Bind events (takeoff, landing, low battery, GPS lost, GCS disconnect, manual) to backend-supported actions (arm, disarm, takeoff(20), land, RTL). Toggle each recipe on/off; click Run Now to test." },
@@ -203,7 +122,7 @@ export default function Home() {
     geofence: { title: "Geofencing", body: "Draw inclusion or exclusion polygons on the map and set altitude limits. Sync to the flight controller from Settings → Connections → Flight Controller Sync." },
     guiconfig: { title: "GUI Config", body: "Pick the panels you want pinned to the sidebar, configure dashboard widgets, and tune theme/density preferences for your workstation." },
     settings: { title: "Settings", body: "All connections, cloud (Firebase/Google), API keys, telemetry preferences, audio, video, and integration tests live here. Use the in-page tabs (Connections / Cloud / Sensors / Verify) to navigate." },
-    stabilization: { title: "ML Stabilization", body: "Tune and monitor the on-board ML stabilizer. Watch live PID output, target vs actual attitude, and confidence — adjust weights in the editor and apply." },
+    stabilization: { title: "Stabilization", body: "The flight controller stabilizes the vehicle. The wind-envelope supervisor steps in only when it runs out of lean in strong wind (GUIDED back to the hold point a step lower, or LAND). On real vehicles it only advises unless the server enables experimental actuation." },
     gpsnav: { title: "GPS-Denied Navigation", body: "Enable visual odometry / dead reckoning / fusion modes for indoor or jamming-prone environments. Calibrate from a known position and watch the estimated-vs-true drift." },
   };
 
@@ -311,48 +230,6 @@ export default function Home() {
     selectDrone(onboardDrone);
   }, [runtimeConfigLoaded, isOnboard, selectDrone, selectedDrone]);
 
-  const refreshMappingStatus = async () => {
-    const res = await fetch("/api/mapping/3d/status");
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data?.status) {
-      setMappingStatus(data.status);
-    }
-  };
-
-  const handleReconstruct3D = async () => {
-    try {
-      setMappingBusy(true);
-      const res = await fetch("/api/mapping/3d/reconstruct", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "3D reconstruction failed");
-      }
-      await refreshMappingStatus();
-    } finally {
-      setMappingBusy(false);
-    }
-  };
-
-  const handleReset3D = async () => {
-    try {
-      setMappingBusy(true);
-      await fetch("/api/mapping/3d/reset", { method: "POST" });
-      await refreshMappingStatus();
-    } finally {
-      setMappingBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab !== "feeds") return;
-    void refreshMappingStatus();
-    const timer = window.setInterval(() => {
-      void refreshMappingStatus();
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [activeTab]);
-
   // If not logged in, show UserAccessPanel (which has the login form)
   if (!isLoggedIn) {
     return (
@@ -364,7 +241,10 @@ export default function Home() {
           </div>
         </div>
       }>
-        <UserAccessPanel />
+        {/* The login screen is the page's main content (landmark for screen readers). */}
+        <main className="min-h-screen">
+          <UserAccessPanel />
+        </main>
       </Suspense>
     );
   }
@@ -426,13 +306,15 @@ export default function Home() {
           </div>
         </div>
       }>
-        <DroneSelectionPanel 
-          onDroneSelected={(drone) => selectDrone(drone)} 
-          onSkipPreview={() => {
-            setPreviewMode(true);
-            selectDrone(previewDrone);
-          }}
-        />
+        <main className="min-h-screen">
+          <DroneSelectionPanel 
+            onDroneSelected={(drone) => selectDrone(drone)} 
+            onSkipPreview={() => {
+              setPreviewMode(true);
+              selectDrone(previewDrone);
+            }}
+          />
+        </main>
       </Suspense>
     );
   }
@@ -497,13 +379,20 @@ export default function Home() {
                 // Auto-lock gimbal to nadir (-90° pitch) for top-down photogrammetry capture.
                 // Best-effort: surface a clear toast so the operator knows whether the gimbal
                 // actually responded — never silently claim success.
+                // Only the selected drone: never fall back to a default address,
+                // which could be some other vehicle on this machine's link.
+                const target = String((selectedDrone as any)?.connectionString || "").trim();
+                if (!target) {
+                  sonnerToast.warning("Nadir-lock not sent: select a drone with a connection first");
+                  return;
+                }
                 try {
                   const resp = await fetch("/api/mavlink/vehicle/action", {
                     method: "POST",
                     credentials: "include",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                      connectionString: (selectedDrone as any)?.connectionString || "udp:127.0.0.1:14550",
+                      connectionString: target,
                       action: "gimbal",
                       pitch: -90,
                       yaw: 0,
@@ -536,73 +425,11 @@ export default function Home() {
               </TabsContent>
               <TabsContent value="mapping" className="mt-3 space-y-4">
                 <div className="p-3 rounded border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300">
-                  Gimbal automatically locked to <strong>nadir (-90° pitch)</strong> for top-down capture.
+                  Opening this tab asks the selected drone's gimbal to point straight down (<strong>nadir, -90° pitch</strong>) for top-down capture; a message says whether it was sent.
                   Fly a serpentine pattern at constant altitude for best photogrammetry results.
                 </div>
                 <PriorMappingCaptures />
-            <div className="p-3 sm:p-4 bg-card rounded-lg border border-border">
-              <h3 className="text-base sm:text-lg font-bold mb-2 sm:mb-3 flex items-center gap-2">
-                <span className="w-2 h-2 bg-primary rounded-full animate-pulse" />
-                3D Mapping / Photogrammetry
-              </h3>
-              <div className="grid grid-cols-3 gap-2 sm:gap-4">
-                <div className="p-2 sm:p-4 bg-muted/30 rounded-lg text-center">
-                  <p className="text-lg sm:text-2xl font-bold text-primary">{mappingStatus.framesCaptured}</p>
-                  <p className="text-[10px] sm:text-xs text-muted-foreground">Images</p>
-                </div>
-                <div className="p-2 sm:p-4 bg-muted/30 rounded-lg text-center">
-                  <p className="text-lg sm:text-2xl font-bold text-amber-500">{mappingStatus.coveragePercent}%</p>
-                  <p className="text-[10px] sm:text-xs text-muted-foreground">Coverage</p>
-                </div>
-                <div className="p-2 sm:p-4 bg-muted/30 rounded-lg text-center">
-                  <p className="text-lg sm:text-2xl font-bold text-emerald-500">{mappingStatus.confidence}%</p>
-                  <p className="text-[10px] sm:text-xs text-muted-foreground">Status</p>
-                </div>
-              </div>
-              <div className="mt-3 h-2 rounded bg-muted overflow-hidden">
-                <div
-                  className="h-full bg-primary transition-all"
-                  style={{ width: `${Math.max(0, Math.min(100, mappingStatus.coveragePercent))}%` }}
-                />
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleReset3D}
-                  disabled={mappingBusy}
-                  data-testid="button-reset-3d-mapping"
-                >
-                  Reset Capture
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={handleReconstruct3D}
-                  disabled={mappingBusy || mappingStatus.framesCaptured < 10}
-                  data-testid="button-generate-3d-map"
-                >
-                  Generate 3D Map
-                </Button>
-                {mappingStatus.lastModelPath && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => window.open("/api/mapping/3d/model/latest", "_blank")}
-                    data-testid="button-open-3d-artifact"
-                  >
-                    Model Ready
-                  </Button>
-                )}
-              </div>
-              <div className="mt-3 sm:mt-4 space-y-2">
-                <div className="p-2 sm:p-3 bg-amber-500/10 border border-amber-500/30 rounded text-[10px] sm:text-xs text-amber-500">
-                  <strong>Note:</strong> For best 3D reconstruction, lock gimbal to nadir position.
-                </div>
-                <div className="p-2 sm:p-3 bg-emerald-500/10 border border-emerald-500/30 rounded text-[10px] sm:text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
-                  <span className="font-semibold">Production mapping pipeline</span> — JSON + PLY export, DB persistence, model listing.
-                </div>
-              </div>
-            </div>
+                <MappingPanel />
               </TabsContent>
             </Tabs>
           </div>
@@ -617,6 +444,12 @@ export default function Home() {
         return (
           <div className="flex-1 relative overflow-hidden">
             <FlightLogbookPanel />
+          </div>
+        );
+      case "operations":
+        return (
+          <div className="flex-1 relative overflow-hidden">
+            <OperationsCenterPanel />
           </div>
         );
       case "environment":
@@ -703,13 +536,12 @@ export default function Home() {
 
   return (
     <div className="flex flex-col h-screen w-full bg-background overflow-hidden relative">
-      <AutoStabilizationController />
-      <MLStabilizationEngine />
-      <StabilizationActuatorBridge />
       <SensorAnomalyMonitor />
       <EmergencyProtocolController />
       <GpsDeniedNavigationController />
       <MLNavigationEngine />
+      {/* Gamepad input on every tab (ControlDeck below only renders on the Map tab). */}
+      <GamepadController />
       {/* Background Grid Pattern */}
       <div className="absolute inset-0 bg-grid-pattern opacity-20 pointer-events-none z-0" />
 
@@ -732,7 +564,7 @@ export default function Home() {
                 <AlertTitle className="text-sm font-bold">{error.title}</AlertTitle>
                 <AlertDescription className="text-xs mt-1">{error.message}</AlertDescription>
               </div>
-              <Button 
+              <Button aria-label="Dismiss error" 
                 variant="ghost" 
                 size="icon" 
                 className="h-6 w-6 -mt-1 -mr-2"
@@ -800,29 +632,38 @@ export default function Home() {
             </div>
           )}
           {!showPageHelp && pageHelp[activeTab] && (
-            <div className="px-2 pt-1 -mb-1">
+            <div className="px-2 pt-1">
+              {/* No negative bottom margin: the panel below used to overlap this button
+                  by 4 px and hide the bottom of its focus ring (WCAG 2.4.7). */}
               <Button variant="ghost" size="sm" onClick={() => setShowPageHelp(true)} className="h-5 px-2 text-[10px] text-muted-foreground hover:text-primary">
                 Show {pageHelp[activeTab].title} guide
               </Button>
             </div>
           )}
-          <Suspense fallback={<PanelFallback />}>
-            {renderMainContent()}
-          </Suspense>
+          {/* A panel crash stays in the panel; changing tab or "Try again" renders it afresh. */}
+          <PanelErrorBoundary label={pageHelp[activeTab]?.title} resetKey={activeTab}>
+            <Suspense fallback={<PanelFallback />}>
+              {renderMainContent()}
+            </Suspense>
+          </PanelErrorBoundary>
           
           {/* Only show control deck on map view */}
           {activeTab === "map" && (
-            <Suspense fallback={null}>
-              <ControlDeck activeTab={activeTab} />
-            </Suspense>
+            <PanelErrorBoundary label="Control deck">
+              <Suspense fallback={null}>
+                <ControlDeck activeTab={activeTab} />
+              </Suspense>
+            </PanelErrorBoundary>
           )}
         </main>
 
         {/* Right Side Telemetry Panel - show on map and tracking views */}
         {(activeTab === "map" || activeTab === "tracking") && (
-          <Suspense fallback={<div className="w-64 animate-pulse bg-muted/30 rounded" />}>
-            <TelemetryPanel />
-          </Suspense>
+          <PanelErrorBoundary label="Telemetry panel">
+            <Suspense fallback={<div className="w-64 animate-pulse bg-muted/30 rounded" />}>
+              <TelemetryPanel />
+            </Suspense>
+          </PanelErrorBoundary>
         )}
       </div>
     </div>

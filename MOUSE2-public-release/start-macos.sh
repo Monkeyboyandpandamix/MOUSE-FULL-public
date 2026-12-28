@@ -1,5 +1,7 @@
 #!/bin/bash
 set -u
+# Run from the project folder, wherever the script was started from.
+cd "$(dirname "$0")" || exit 1
 
 echo ""
 echo "==================================================="

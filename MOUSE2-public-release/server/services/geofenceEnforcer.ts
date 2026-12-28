@@ -1,6 +1,8 @@
-import { spawn } from "child_process";
+import { safeSpawn as spawn } from "../bridge";
 import path from "path";
 import { storage } from "../storage.js";
+import { preemptManualControl } from "./manualPreemption";
+import { preemptFollow } from "./followService";
 
 interface CircleZone {
   type: "circle";
@@ -10,6 +12,7 @@ interface CircleZone {
   altitudeMin: number | null;
   altitudeMax: number | null;
   action: "warn" | "rtl" | "land" | "hover";
+  kind: "inclusion" | "exclusion";
   name: string;
   id: string;
 }
@@ -21,12 +24,18 @@ interface PolygonZone {
   altitudeMin: number | null;
   altitudeMax: number | null;
   action: "warn" | "rtl" | "land" | "hover";
+  kind: "inclusion" | "exclusion";
   name: string;
   id: string;
 }
 
 type Zone = CircleZone | PolygonZone;
 
+/**
+ * Altitude reference (RI-S7): `altitude` is metres relative to home, as reported
+ * in the flight log / telemetry (the same reference as the zone editor's
+ * min/max altitude fields). AMSL altitudes must not be passed here.
+ */
 interface Position {
   lat: number;
   lng: number;
@@ -35,8 +44,11 @@ interface Position {
 
 interface BreachResult {
   zone: Zone;
-  reason: "outside_inclusion" | "altitude_floor" | "altitude_ceiling";
+  reason: "outside_inclusion" | "inside_exclusion" | "altitude_floor" | "altitude_ceiling";
 }
+
+/** Higher = more severe; used when several zones are breached at once. */
+const ACTION_SEVERITY: Record<Zone["action"], number> = { warn: 0, hover: 1, rtl: 2, land: 3 };
 
 const HAVERSINE_R = 6371000;
 
@@ -64,37 +76,84 @@ function pointInPolygon(p: Position, poly: Array<{ lat: number; lng: number }>):
   return inside;
 }
 
-function evaluateZone(pos: Position, zone: Zone): BreachResult | null {
-  if (!zone || zone.enabled === false) return null;
-  let inside = false;
+function zoneContains(pos: Position, zone: Zone): boolean | null {
   if (zone.type === "circle" && zone.center && Number.isFinite(zone.radiusMeters)) {
-    inside = haversine(pos, zone.center) <= zone.radiusMeters;
-  } else if (zone.type === "polygon" && Array.isArray(zone.points) && zone.points.length >= 3) {
-    inside = pointInPolygon(pos, zone.points);
-  } else {
-    return null;
+    return haversine(pos, zone.center) <= zone.radiusMeters;
   }
-  // Inclusion zones (the typical case in this app's UI) are breached when the
-  // drone is OUTSIDE the boundary.
-  if (!inside) {
-    return { zone, reason: "outside_inclusion" };
-  }
-  // Altitude floor/ceiling within an inclusion zone
-  if (pos.altitude != null) {
-    if (zone.altitudeMin != null && pos.altitude < zone.altitudeMin) {
-      return { zone, reason: "altitude_floor" };
-    }
-    if (zone.altitudeMax != null && pos.altitude > zone.altitudeMax) {
-      return { zone, reason: "altitude_ceiling" };
-    }
+  if (zone.type === "polygon" && Array.isArray(zone.points) && zone.points.length >= 3) {
+    return pointInPolygon(pos, zone.points);
   }
   return null;
 }
 
+function altitudeBreach(pos: Position, zone: Zone): "altitude_floor" | "altitude_ceiling" | null {
+  if (pos.altitude == null || !Number.isFinite(pos.altitude)) return null;
+  if (zone.altitudeMin != null && pos.altitude < zone.altitudeMin) return "altitude_floor";
+  if (zone.altitudeMax != null && pos.altitude > zone.altitudeMax) return "altitude_ceiling";
+  return null;
+}
+
+/** Single-zone verdict (kept for tests and simple callers). */
+function evaluateZone(pos: Position, zone: Zone): BreachResult | null {
+  return evaluateZones(pos, [zone]);
+}
+
+/**
+ * RI-S7: evaluate all zones together.
+ *  - Inclusion zones form a union: the vehicle is fine if it is inside at least
+ *    one enabled inclusion zone and within that zone's altitude band. (Before,
+ *    every zone was checked alone, so with two zones the vehicle was always
+ *    "outside" one of them.)
+ *  - Exclusion zones are breached when the vehicle is inside them (and, if the
+ *    zone has an altitude band, within it: e.g. a no-fly volume up to 60 m).
+ *  - With several breaches, the most severe action wins (land > rtl > hover > warn).
+ */
+function evaluateZones(pos: Position, zones: Zone[]): BreachResult | null {
+  const breaches: BreachResult[] = [];
+  const inclusion = zones.filter((z) => z && z.enabled !== false && z.kind !== "exclusion");
+  const exclusion = zones.filter((z) => z && z.enabled !== false && z.kind === "exclusion");
+
+  const usableInclusion = inclusion.filter((z) => zoneContains(pos, z) !== null);
+  if (usableInclusion.length > 0) {
+    const containing = usableInclusion.filter((z) => zoneContains(pos, z) === true);
+    if (containing.length === 0) {
+      // Outside every inclusion zone: report against the strictest one.
+      const strictest = usableInclusion.reduce((a, b) => (ACTION_SEVERITY[b.action] > ACTION_SEVERITY[a.action] ? b : a));
+      breaches.push({ zone: strictest, reason: "outside_inclusion" });
+    } else if (!containing.some((z) => altitudeBreach(pos, z) === null)) {
+      const z = containing.reduce((a, b) => (ACTION_SEVERITY[b.action] > ACTION_SEVERITY[a.action] ? b : a));
+      breaches.push({ zone: z, reason: altitudeBreach(pos, z)! });
+    }
+  }
+
+  for (const z of exclusion) {
+    if (zoneContains(pos, z) !== true) continue;
+    const hasBand = z.altitudeMin != null || z.altitudeMax != null;
+    if (hasBand && pos.altitude != null && Number.isFinite(pos.altitude) && altitudeBreach(pos, z) !== null) continue;
+    breaches.push({ zone: z, reason: "inside_exclusion" });
+  }
+
+  if (breaches.length === 0) return null;
+  return breaches.reduce((a, b) => (ACTION_SEVERITY[b.zone.action] > ACTION_SEVERITY[a.zone.action] ? b : a));
+}
+
+/**
+ * First value that is really a number (or a numeric string). Number(null),
+ * Number("") and Number(false) are all 0, so a cleared "Max altitude" field
+ * (NaN in the panel, null once JSON-encoded) used to become a 0 m ceiling and
+ * trigger RTL right after takeoff. Blank, null, boolean and other values mean
+ * "not set".
+ */
 function pickNumber(...vals: any[]): number | null {
   for (const v of vals) {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
+    if (typeof v === "number") {
+      if (Number.isFinite(v)) return v;
+      continue;
+    }
+    if (typeof v === "string" && v.trim() !== "") {
+      const n = Number(v);
+      if (Number.isFinite(n)) return n;
+    }
   }
   return null;
 }
@@ -111,12 +170,21 @@ function normalizeZones(raw: unknown): Zone[] {
   for (const item of raw as any[]) {
     if (!item || typeof item !== "object") continue;
     const enabled = item.enabled !== false;
-    const action = (String(item.action || "rtl").toLowerCase() as Zone["action"]) || "rtl";
+    // Unknown actions fail safe to RTL rather than being silently ignored.
+    const rawAction = String(item.action || "rtl").toLowerCase();
+    const action: Zone["action"] = (["warn", "rtl", "land", "hover"] as const).includes(rawAction as any)
+      ? (rawAction as Zone["action"])
+      : "rtl";
     const altitudeMin = pickNumber(item.altitudeMin, item.minAltitude);
     const altitudeMax = pickNumber(item.altitudeMax, item.maxAltitude);
     const id = String(item.id || item.name || `${item.type}-${out.length}`);
     const name = String(item.name || "Unnamed zone");
     const typeStr = String(item.type || "").toLowerCase();
+    const kindRaw = String(item.kind || item.zoneType || item.fenceType || "").toLowerCase();
+    const kind: Zone["kind"] =
+      kindRaw === "exclusion" || kindRaw === "exclude" || kindRaw === "no_fly" || kindRaw === "nofly" || item.exclusion === true || item.isExclusion === true
+        ? "exclusion"
+        : "inclusion";
 
     if (typeStr === "circle" && item.center) {
       const radiusMeters = pickNumber(item.radiusMeters, item.radius);
@@ -129,6 +197,7 @@ function normalizeZones(raw: unknown): Zone[] {
         altitudeMin,
         altitudeMax,
         action,
+        kind,
         name,
         id,
       });
@@ -144,6 +213,7 @@ function normalizeZones(raw: unknown): Zone[] {
         altitudeMin,
         altitudeMax,
         action,
+        kind,
         name,
         id,
       });
@@ -164,21 +234,89 @@ interface BreachState {
 const activeBreaches = new Map<string, BreachState>();
 const ACTION_COOLDOWN_MS = 30_000; // re-fire RTL/land at most every 30s while the breach persists
 
-function dispatchAction(droneId: string, connectionString: string, action: "rtl" | "land"): void {
-  // mavlink_vehicle_control.py uses argv (not shell), so quoting in the
-  // connection string is safe; we still allowlist the command name.
-  try {
+// One interpreter for every bridge (server/pythonEnv.ts); "python3" on PATH may lack pymavlink.
+import { PYTHON_EXEC } from "../pythonEnv";
+const DISPATCH_TIMEOUT_MS = 20_000;
+
+export interface DispatchResult {
+  ok: boolean;
+  ack: number | null;
+  ackName?: string;
+  error?: string;
+}
+
+/** Injected in tests; production uses the pymavlink bridge. */
+/** `hold` = stop and hold position (BRAKE / LOITER), used for the zone action "hover". */
+export type GeofenceDispatchAction = "rtl" | "land" | "hold";
+/** `source` names the safety action that takes the link (a preempted follow loop reports it); default "geofence". */
+export type GeofenceDispatcher = (connectionString: string, action: GeofenceDispatchAction, source?: string) => Promise<DispatchResult>;
+
+/**
+ * Invoke mavlink_vehicle_control.py with the correct sub-command and wait for
+ * its verdict. Previously this spawned `<script> rtl --connection ...`, which
+ * argparse rejects, while still reporting `dispatched: true` (AUD-SAF-001).
+ */
+export function buildDispatchArgs(script: string, connectionString: string, action: GeofenceDispatchAction): string[] {
+  return [script, "action", "--connection", connectionString, "--action", action, "--timeout", "8"];
+}
+
+const pythonDispatcher: GeofenceDispatcher = (connectionString, action, source = "geofence") =>
+  new Promise((resolve) => {
     const script = path.resolve(process.cwd(), "scripts", "mavlink_vehicle_control.py");
-    const child = spawn("python3", [script, action, "--connection", connectionString], {
-      detached: true,
-      stdio: "ignore",
+    let child;
+    // RI-S5b: a geofence action takes the link from one-shot manual control.
+    preemptManualControl(connectionString);
+    // ...and from an AI follow loop on the same link.
+    preemptFollow(connectionString, source);
+    try {
+      child = spawn(PYTHON_EXEC, buildDispatchArgs(script, connectionString, action), { stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err: any) {
+      resolve({ ok: false, ack: null, error: err?.message || "spawn failed" });
+      return;
+    }
+    let out = "";
+    let errOut = "";
+    let settled = false;
+    const finish = (r: DispatchResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({ ok: false, ack: null, error: "geofence dispatch timed out" });
+    }, DISPATCH_TIMEOUT_MS);
+    child.stdout?.on("data", (d: Buffer) => (out += d.toString()));
+    child.stderr?.on("data", (d: Buffer) => (errOut += d.toString()));
+    child.on("error", (err: any) => finish({ ok: false, ack: null, error: err?.message || "spawn error" }));
+    child.on("close", () => {
+      try {
+        const parsed = JSON.parse(out.trim() || "{}");
+        finish({
+          ok: parsed?.success === true,
+          ack: typeof parsed?.ack === "number" ? parsed.ack : null,
+          ackName: parsed?.ackName,
+          error: parsed?.error || (parsed?.success ? undefined : errOut.trim() || "no result"),
+        });
+      } catch {
+        finish({ ok: false, ack: null, error: errOut.trim() || "invalid bridge response" });
+      }
     });
-    child.on("error", (err) => console.warn(`[geofence] dispatch ${action} spawn error:`, err.message));
-    child.unref();
-    console.log(`[geofence] dispatched ${action.toUpperCase()} for drone ${droneId} via ${connectionString}`);
-  } catch (err: any) {
-    console.warn(`[geofence] dispatch ${action} failed:`, err?.message);
-  }
+  });
+
+let dispatcher: GeofenceDispatcher = pythonDispatcher;
+export function __setGeofenceDispatcherForTests(d: GeofenceDispatcher | null): void {
+  dispatcher = d ?? pythonDispatcher;
+}
+
+/**
+ * The server's own safety dispatch (lease-exempt: not a user), shared with the
+ * critical-motor auto-LAND (./motorAutoLand.ts): same bridge, same preemption
+ * of manual control and AI follow, same verdict.
+ */
+export function dispatchSafetyAction(connectionString: string, action: GeofenceDispatchAction, source: string): Promise<DispatchResult> {
+  return dispatcher(connectionString, action, source);
 }
 
 export interface GeofenceCheckOpts {
@@ -201,6 +339,23 @@ export interface GeofenceCheckOpts {
  * the WS event fires once on enter, again on action repeat (every 30s if still
  * breached), and once with `cleared:true` when the drone returns inside.
  */
+/**
+ * The altitude to check zones against, from a flight-log row: relative to home.
+ *
+ * Flight-log rows carry `altitude` (AMSL, like GLOBAL_POSITION_INT.alt) and
+ * `relativeAltitude` (above home). Zones are relative to home, so only
+ * `relativeAltitude` is used. Passing `altitude` here made every zone with an
+ * altitude cap breach right after takeoff (found in SITL: ~600 m AMSL against a
+ * 50 m cap). Without `relativeAltitude` the altitude bands are skipped (null);
+ * horizontal checks still apply, and the flight controller's own fence
+ * (FENCE_ALT_MAX) remains the primary altitude limit.
+ */
+export function fenceAltitudeFromLog(log: { relativeAltitude?: unknown }): number | null {
+  if (log.relativeAltitude == null) return null;
+  const n = Number(log.relativeAltitude);
+  return Number.isFinite(n) ? n : null;
+}
+
 export async function enforceGeofence(opts: GeofenceCheckOpts): Promise<void> {
   const { droneId, position, broadcast, canDispatchActions = false } = opts;
   if (!droneId || !Number.isFinite(position.lat) || !Number.isFinite(position.lng)) return;
@@ -217,14 +372,7 @@ export async function enforceGeofence(opts: GeofenceCheckOpts): Promise<void> {
     return;
   }
 
-  let firstBreach: BreachResult | null = null;
-  for (const zone of zones) {
-    const result = evaluateZone(position, zone);
-    if (result) {
-      firstBreach = result;
-      break;
-    }
-  }
+  const firstBreach = evaluateZones(position, zones);
 
   const now = Date.now();
   const existing = activeBreaches.get(droneId);
@@ -245,7 +393,7 @@ export async function enforceGeofence(opts: GeofenceCheckOpts): Promise<void> {
   }
 
   const action = firstBreach.zone.action || "rtl";
-  const isNewBreach = !existing || existing.zoneId !== firstBreach.zone.id;
+  const isNewBreach = !existing || existing.zoneId !== firstBreach.zone.id || existing.reason !== firstBreach.reason;
   const cooldownExpired = !!existing && now - existing.lastActionAt >= ACTION_COOLDOWN_MS;
 
   if (isNewBreach || cooldownExpired) {
@@ -261,14 +409,36 @@ export async function enforceGeofence(opts: GeofenceCheckOpts): Promise<void> {
       ts: now,
     };
 
-    if (canDispatchActions && (action === "rtl" || action === "land")) {
+    let pending: Promise<DispatchResult> | null = null;
+    // "warn" is advisory by design (broadcast only). "hover" now commands a
+    // position hold instead of sending nothing (RI-S7).
+    const dispatchAction: GeofenceDispatchAction | null =
+      action === "rtl" || action === "land" ? action : action === "hover" ? "hold" : null;
+    if (canDispatchActions && dispatchAction) {
       const conn = String(drone.connectionString || drone.connection || "").trim();
       if (conn) {
-        dispatchAction(droneId, conn, action);
+        pending = dispatcher(conn, dispatchAction);
+        // `dispatched` means "command sent to the bridge"; the vehicle's
+        // verdict arrives separately as geofence_action_result.
         payload.dispatched = true;
       }
     }
     broadcast("geofence_breach", payload);
+    if (pending) {
+      void pending.then((r) => {
+        if (!r.ok) console.warn(`[geofence] ${action.toUpperCase()} for drone ${droneId} NOT confirmed: ${r.error || r.ackName}`);
+        broadcast("geofence_action_result", {
+          droneId,
+          action,
+          zoneId: firstBreach!.zone.id,
+          confirmed: r.ok,
+          ack: r.ack,
+          ackName: r.ackName,
+          error: r.error,
+          ts: Date.now(),
+        });
+      });
+    }
 
     activeBreaches.set(droneId, {
       zoneId: firstBreach.zone.id,
@@ -282,4 +452,12 @@ export async function enforceGeofence(opts: GeofenceCheckOpts): Promise<void> {
 /** Test/visibility helper — clear all active breach state. */
 export function clearAllGeofenceState(): void {
   activeBreaches.clear();
+}
+
+/** Pure helpers exposed for regression tests. */
+export const __geofenceTestables = { haversine, pointInPolygon, evaluateZone, evaluateZones, normalizeZones };
+
+/** Normalized zones for a drone record (used to hand the fence to the AI follow program). */
+export function normalizeGeofenceZones(raw: unknown) {
+  return normalizeZones(raw);
 }

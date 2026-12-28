@@ -6,6 +6,7 @@ import {
   type AppConfigSnapshot,
 } from "@shared/appConfig";
 import { apiFetch } from "@/lib/api";
+import { isLocalOnlyLegacyKey } from "@/lib/centralConfig";
 import { queryClient } from "@/lib/queryClient";
 
 const SNAPSHOT_KEY = ["/api/app-config"] as const;
@@ -124,7 +125,7 @@ export async function migrateLegacyLocalStorageKeys(): Promise<void> {
     const { APP_CONFIG_KEYS } = await import("@shared/appConfig");
     const patch: Record<string, unknown> = {};
     for (const def of APP_CONFIG_KEYS) {
-      if (!def.legacyLocalStorageKey) continue;
+      if (!def.legacyLocalStorageKey || isLocalOnlyLegacyKey(def.legacyLocalStorageKey)) continue;
       if (present.has(def.key)) continue;
       const raw = localStorage.getItem(def.legacyLocalStorageKey);
       if (raw == null) continue;

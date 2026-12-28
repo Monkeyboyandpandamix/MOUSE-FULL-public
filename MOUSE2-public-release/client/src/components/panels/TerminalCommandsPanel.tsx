@@ -1,17 +1,16 @@
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
-import { 
-  Terminal, 
-  Save, 
-  Play, 
-  RefreshCw, 
+import {
+  Terminal,
+  Save,
+  Play,
+  RefreshCw,
   Copy,
   Edit,
   Check,
@@ -19,20 +18,20 @@ import {
   Zap,
   Navigation,
   Camera,
-  Compass,
   MapPin,
   Radio,
   Video,
   Settings,
   Shield,
   Plus,
-  Trash2
+  Trash2,
 } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { usePermissions } from "@/hooks/usePermissions";
 import { dispatchBackendCommand } from "@/lib/commandService";
 import { Lock } from "lucide-react";
+import { parseTerminalCommand } from "@shared/terminalCommands";
 
 interface SystemCommand {
   id: string;
@@ -44,23 +43,29 @@ interface SystemCommand {
   lastExecuted?: string;
 }
 
-function isBackendSupportedTerminalCommand(command: string): boolean {
-  const normalized = String(command || "").trim();
-  if (!normalized || normalized.includes("|")) return false;
-  if (/^mavlink_shell\s+'arm throttle'$/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'disarm(?: force)?'$/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'reboot'$/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'mode\s+[a-z0-9_]+'$/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'servo set 9 2000'$/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'servo set 9 1000'$/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'gimbal pitch\s+-?\d+(?:\.\d+)?'$/i.test(normalized)) return true;
-  if (/mavlink_shell\s+'takeoff\s+\d+(?:\.\d+)?'/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'servo set 9 2000'\s*&&/i.test(normalized)) return true;
-  if (/^mavlink_shell\s+'servo set 9 1000'\s*&&/i.test(normalized)) return true;
-  return false;
+/**
+ * Whether the backend can run a terminal command: the single source of truth
+ * for what this panel shows, saves and sends. It is the server's own parser
+ * (shared/terminalCommands.ts, used by /api/commands/dispatch), so the panel
+ * and the server cannot disagree.
+ */
+export function isBackendSupportedTerminalCommand(command: string): boolean {
+  return parseTerminalCommand(command).ok;
 }
 
-const defaultCommands: SystemCommand[] = [
+/** A parameter read or write: the server also wants the parameter panel's permissions for it. */
+export function isTerminalParameterCommand(command: string): boolean {
+  const parsed = parseTerminalCommand(command);
+  return parsed.ok && parsed.parameter;
+}
+
+// Built-in presets: only commands the backend runs (TERM-PRESETS). Every entry
+// must pass isBackendSupportedTerminalCommand (terminalPresets.test.ts checks).
+// The panel does not fill in ${...} placeholders, so commands are concrete.
+// Parameter names were checked in ArduCopter SITL; a vehicle without one times
+// out and the command is reported failed. The backend refuses parameter writes
+// while armed and reads every write back.
+export const DEFAULT_TERMINAL_COMMANDS: SystemCommand[] = [
   // Payload / Gripper Commands
   {
     id: "gripper_open",
@@ -76,282 +81,67 @@ const defaultCommands: SystemCommand[] = [
     category: "payload",
     command: "mavlink_shell 'servo set 9 1000'",
   },
-  {
-    id: "gripper_toggle",
-    name: "Toggle Gripper",
-    description: "Toggles gripper between open and closed",
-    category: "payload",
-    command: "mavlink_shell 'servo toggle 9'",
-  },
-  {
-    id: "drop_payload",
-    name: "Drop Payload",
-    description: "Opens gripper and waits for payload release",
-    category: "payload",
-    command: "mavlink_shell 'servo set 9 2000' && sleep 2 && echo 'Payload released'",
-  },
-  {
-    id: "pickup_payload",
-    name: "Pickup Payload",
-    description: "Positions and closes gripper to grab payload",
-    category: "payload",
-    command: "mavlink_shell 'servo set 9 1000' && sleep 1 && echo 'Payload secured'",
-  },
-  // Object Avoidance Commands
+
+  // Object Avoidance (parameter writes: disarmed only)
   {
     id: "avoidance_enable",
     name: "Enable Object Avoidance",
-    description: "Enables obstacle detection and avoidance system",
+    description: "Sets AVOID_ENABLE to 3 (avoid the fence and proximity-sensor obstacles, the ArduPilot default). Vehicle must be disarmed.",
     category: "navigation",
-    command: "mavlink_shell 'param set AVOID_ENABLE 1'",
+    command: "mavlink_shell 'param set AVOID_ENABLE 3'",
   },
   {
     id: "avoidance_disable",
     name: "Disable Object Avoidance",
-    description: "Disables obstacle avoidance for manual control",
+    description: "Sets AVOID_ENABLE to 0 (no fence or obstacle avoidance). Vehicle must be disarmed.",
     category: "navigation",
     command: "mavlink_shell 'param set AVOID_ENABLE 0'",
   },
   {
-    id: "avoidance_distance",
-    name: "Set Avoidance Distance",
-    description: "Sets minimum distance for obstacle avoidance in meters",
-    category: "navigation",
-    command: "mavlink_shell 'param set AVOID_DIST_MAX ${distance}'",
-    parameters: [{ name: "distance", description: "Distance in meters", default: "5" }]
-  },
-  {
     id: "avoidance_status",
-    name: "Get Avoidance Status",
-    description: "Shows current obstacle avoidance system status",
+    name: "Show Avoidance Setting",
+    description: "Reads AVOID_ENABLE from the flight controller (bitmask: 1 fence, 2 proximity sensor, 4 beacon fence)",
     category: "navigation",
-    command: "mavlink_shell 'status proximity'",
+    command: "mavlink_shell 'param show AVOID_ENABLE'",
   },
 
-  // Camera-Based Obstacle Detection
-  {
-    id: "camera_obstacle_enable",
-    name: "Enable Camera Obstacle Detection",
-    description: "Activates visual obstacle detection using onboard camera with OpenCV/TensorFlow processing",
-    category: "navigation",
-    command: "python3 /opt/mouse/vision/obstacle_detect.py --enable --camera ${camera_id} --threshold ${confidence}",
-    parameters: [
-      { name: "camera_id", description: "Camera device (main, thermal)", default: "main" },
-      { name: "confidence", description: "Detection confidence 0.1-1.0", default: "0.7" }
-    ]
-  },
-  {
-    id: "camera_obstacle_disable",
-    name: "Disable Camera Obstacle Detection",
-    description: "Deactivates visual obstacle detection system",
-    category: "navigation",
-    command: "python3 /opt/mouse/vision/obstacle_detect.py --disable",
-  },
-  {
-    id: "camera_obstacle_reroute",
-    name: "Configure Obstacle Rerouting",
-    description: "Sets automatic rerouting behavior when camera detects obstacles",
-    category: "navigation",
-    command: "python3 /opt/mouse/vision/obstacle_detect.py --reroute-mode ${mode} --safe-distance ${distance}",
-    parameters: [
-      { name: "mode", description: "Reroute mode (left, right, up, auto)", default: "auto" },
-      { name: "distance", description: "Safe clearance distance in meters", default: "3" }
-    ]
-  },
-  {
-    id: "camera_detect_status",
-    name: "Camera Detection Status",
-    description: "Shows current camera obstacle detection status and recent detections",
-    category: "navigation",
-    command: "python3 /opt/mouse/vision/obstacle_detect.py --status",
-  },
-
-  // LiDAR-Based Navigation
-  {
-    id: "lidar_enable",
-    name: "Enable LiDAR Navigation",
-    description: "Activates LW20/HA LiDAR for precision altitude and forward obstacle detection",
-    category: "navigation",
-    command: "mavlink_shell 'param set RNGFND1_TYPE 8' && mavlink_shell 'param set PRX_TYPE 4'",
-  },
-  {
-    id: "lidar_disable",
-    name: "Disable LiDAR",
-    description: "Deactivates LiDAR sensor to conserve power",
-    category: "navigation",
-    command: "mavlink_shell 'param set RNGFND1_TYPE 0' && mavlink_shell 'param set PRX_TYPE 0'",
-  },
-  {
-    id: "lidar_mount_config",
-    name: "Configure LiDAR Mount Orientation",
-    description: "Sets LiDAR mounting direction (forward, down, or multi-axis)",
-    category: "navigation",
-    command: "mavlink_shell 'param set RNGFND1_ORIENT ${orient}' && mavlink_shell 'param set RNGFND1_POS_X ${x}' && mavlink_shell 'param set RNGFND1_POS_Y ${y}' && mavlink_shell 'param set RNGFND1_POS_Z ${z}'",
-    parameters: [
-      { name: "orient", description: "Orientation (0=fwd, 25=down)", default: "25" },
-      { name: "x", description: "X offset from CG (meters)", default: "0" },
-      { name: "y", description: "Y offset from CG (meters)", default: "0" },
-      { name: "z", description: "Z offset from CG (meters)", default: "-0.1" }
-    ]
-  },
-  {
-    id: "lidar_forward_mode",
-    name: "LiDAR Forward Obstacle Mode",
-    description: "Configures LiDAR for forward-facing obstacle avoidance",
-    category: "navigation",
-    command: "mavlink_shell 'param set RNGFND1_ORIENT 0' && mavlink_shell 'param set AVOID_ENABLE 1' && mavlink_shell 'param set PRX_TYPE 4'",
-  },
-  {
-    id: "lidar_status",
-    name: "LiDAR Status",
-    description: "Shows LiDAR health, current distance readings, and configuration",
-    category: "navigation",
-    command: "mavlink_shell 'status rangefinder' && mavlink_shell 'param show RNGFND1*'",
-  },
-
-  // Sensor Fusion & Multi-Sensor Verification
-  {
-    id: "sensor_fusion_enable",
-    name: "Enable Full Sensor Fusion",
-    description: "Activates fusion of all sensors (GPS, compass, barometers, IMUs) for accurate positioning",
-    category: "navigation",
-    command: "mavlink_shell 'param set AHRS_EKF_TYPE 3' && mavlink_shell 'param set EK3_ENABLE 1' && mavlink_shell 'param set EK3_SRC1_POSXY 3' && mavlink_shell 'param set EK3_SRC1_VELXY 3'",
-  },
-  {
-    id: "sensor_fusion_status",
-    name: "Sensor Fusion Status",
-    description: "Shows EKF filter status and sensor health for all inputs",
-    category: "navigation",
-    command: "mavlink_shell 'status ekf' && mavlink_shell 'status sensors'",
-  },
-  {
-    id: "verify_position",
-    name: "Verify Position (Multi-Sensor)",
-    description: "Cross-checks position using multiple GPS modules, compass, and visual odometry",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/verify_position.py --gps-count 2 --compass-verify --baro-verify --report",
-  },
-  {
-    id: "verify_altitude",
-    name: "Verify Altitude (Multi-Sensor)",
-    description: "Cross-references altitude from barometers, GPS, and LiDAR for accuracy",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/verify_altitude.py --sources baro1,baro2,gps,lidar --tolerance ${tolerance}",
-    parameters: [{ name: "tolerance", description: "Max variance tolerance in meters", default: "2" }]
-  },
-  {
-    id: "compass_verify",
-    name: "Verify Compass Heading",
-    description: "Cross-checks heading using multiple compasses and GPS track",
-    category: "navigation",
-    command: "mavlink_shell 'status compass' && python3 /opt/mouse/nav/verify_heading.py --tolerance ${degrees}",
-    parameters: [{ name: "degrees", description: "Max variance in degrees", default: "10" }]
-  },
+  // GPS selection (parameter writes: disarmed only)
   {
     id: "dual_gps_mode",
     name: "Enable Dual GPS Blending",
-    description: "Activates blending of Here3+ GPS with secondary GPS for redundancy",
+    description: "Sets GPS_AUTO_SWITCH to 2 (blend the GPS receivers, weighted by GPS_BLEND_MASK). Needs two GPS receivers to have an effect. Vehicle must be disarmed.",
     category: "navigation",
-    command: "mavlink_shell 'param set GPS_AUTO_SWITCH 2' && mavlink_shell 'param set GPS_BLEND_MASK 5'",
+    command: "mavlink_shell 'param set GPS_AUTO_SWITCH 2'",
   },
   {
-    id: "barometer_calibrate",
-    name: "Calibrate Barometers",
-    description: "Recalibrates all barometers using ground pressure reference",
+    id: "gps_use_best",
+    name: "Use Best GPS",
+    description: "Sets GPS_AUTO_SWITCH to 1 (use the receiver with the better fix, the ArduPilot default). Vehicle must be disarmed.",
     category: "navigation",
-    command: "mavlink_shell 'baro calibrate' && mavlink_shell 'status baro'",
+    command: "mavlink_shell 'param set GPS_AUTO_SWITCH 1'",
+  },
+  {
+    id: "gps_switch_status",
+    name: "Show GPS Switching Setting",
+    description: "Reads GPS_AUTO_SWITCH from the flight controller (0 primary, 1 best, 2 blend)",
+    category: "navigation",
+    command: "mavlink_shell 'param show GPS_AUTO_SWITCH'",
   },
 
   // GPS-Denied Navigation
   {
     id: "gps_denied_enable",
-    name: "Enable GPS-Denied Navigation",
-    description: "Activates visual odometry, dead reckoning, and compass-based navigation for GPS-denied environments",
+    name: "Use Non-GPS Navigation (EKF Source Set)",
+    description: "Switches the flight controller's EKF3 to a non-GPS source set (MAV_CMD_SET_EKF_SOURCE_SET). Configure the source sets first in the GPS-Denied Navigation panel; the on-board switcher normally does this automatically on GPS loss.",
     category: "navigation",
-    command: "python3 /opt/mouse/nav/gps_denied.py --enable --mode ${mode}",
-    parameters: [{ name: "mode", description: "Mode: visual, deadreck, fusion", default: "fusion" }]
+    command: "mavlink_shell 'ekf source set 2'",
   },
   {
     id: "gps_denied_disable",
-    name: "Disable GPS-Denied Navigation",
-    description: "Returns to normal GPS-based navigation",
+    name: "Return to GPS Navigation (EKF Source Set 1)",
+    description: "Switches the flight controller's EKF3 back to source set 1 (GPS).",
     category: "navigation",
-    command: "python3 /opt/mouse/nav/gps_denied.py --disable && mavlink_shell 'param set EK3_SRC1_POSXY 3'",
-  },
-  {
-    id: "visual_odometry_enable",
-    name: "Enable Visual Odometry",
-    description: "Uses camera footage to estimate position and movement without GPS",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/visual_odom.py --enable --camera main --feature-tracking on",
-  },
-  {
-    id: "visual_odometry_status",
-    name: "Visual Odometry Status",
-    description: "Shows visual odometry health, feature count, and position estimate",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/visual_odom.py --status",
-  },
-  {
-    id: "dead_reckoning_enable",
-    name: "Enable Dead Reckoning",
-    description: "Calculates position from compass heading, speed, and flight time when GPS is unavailable",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/dead_reckoning.py --enable --use-compass --use-airspeed",
-  },
-  {
-    id: "dead_reckoning_calibrate",
-    name: "Calibrate Dead Reckoning",
-    description: "Calibrates dead reckoning with current known position",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/dead_reckoning.py --calibrate --lat ${lat} --lon ${lon}",
-    parameters: [
-      { name: "lat", description: "Current known latitude", default: "36.0957" },
-      { name: "lon", description: "Current known longitude", default: "-79.4378" }
-    ]
-  },
-  {
-    id: "flight_path_history",
-    name: "Use Flight Path History",
-    description: "Enables return navigation using recorded flight path when GPS is lost",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/path_history.py --enable --record-interval 1 --max-points 1000",
-  },
-  {
-    id: "terrain_following",
-    name: "Enable Terrain Following",
-    description: "Uses LiDAR/barometer for terrain-relative altitude hold without GPS altitude",
-    category: "navigation",
-    command: "mavlink_shell 'param set TERRAIN_FOLLOW 1' && mavlink_shell 'param set RNGFND_LANDING 1'",
-  },
-  {
-    id: "gps_denied_status",
-    name: "GPS-Denied Navigation Status",
-    description: "Shows status of all GPS-denied navigation systems and estimated accuracy",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/gps_denied.py --status --show-accuracy",
-  },
-
-  // Autonomous Safety & Failsafe
-  {
-    id: "failsafe_gps_lost",
-    name: "Configure GPS Lost Failsafe",
-    description: "Sets behavior when GPS signal is lost (land, rtl_visual, hover, continue)",
-    category: "navigation",
-    command: "mavlink_shell 'param set FS_EKF_ACTION ${action}' && python3 /opt/mouse/nav/failsafe.py --gps-lost ${action}",
-    parameters: [{ name: "action", description: "Action: land, hover, rtl_visual", default: "hover" }]
-  },
-  {
-    id: "failsafe_sensor_redundancy",
-    name: "Configure Sensor Redundancy",
-    description: "Sets minimum sensor count required before triggering failsafe",
-    category: "navigation",
-    command: "python3 /opt/mouse/nav/failsafe.py --min-gps ${gps} --min-compass ${compass} --min-baro ${baro}",
-    parameters: [
-      { name: "gps", description: "Minimum GPS modules", default: "1" },
-      { name: "compass", description: "Minimum compasses", default: "1" },
-      { name: "baro", description: "Minimum barometers", default: "1" }
-    ]
+    command: "mavlink_shell 'ekf source set 1'",
   },
 
   // Arming Commands
@@ -361,7 +151,6 @@ const defaultCommands: SystemCommand[] = [
     description: "Arms the drone motors for flight",
     category: "arming",
     command: "mavlink_shell 'arm throttle'",
-    parameters: [{ name: "force", description: "Force arm even if checks fail", default: "false" }]
   },
   {
     id: "disarm_system",
@@ -379,14 +168,6 @@ const defaultCommands: SystemCommand[] = [
   },
 
   // Flight Commands
-  {
-    id: "takeoff",
-    name: "Takeoff",
-    description: "Initiates automatic takeoff to specified altitude",
-    category: "flight",
-    command: "mavlink_shell 'mode guided' && mavlink_shell 'takeoff ${altitude}'",
-    parameters: [{ name: "altitude", description: "Target altitude in meters", default: "10" }]
-  },
   {
     id: "land",
     name: "Land",
@@ -408,50 +189,8 @@ const defaultCommands: SystemCommand[] = [
     category: "flight",
     command: "mavlink_shell 'mode loiter'",
   },
-  {
-    id: "emergency_stop",
-    name: "Emergency Stop",
-    description: "Immediately stops all motors (use with caution)",
-    category: "flight",
-    command: "mavlink_shell 'disarm force' && echo 'EMERGENCY STOP EXECUTED'",
-  },
-  {
-    id: "set_flight_mode",
-    name: "Set Flight Mode",
-    description: "Changes drone flight mode (stabilize, alt_hold, loiter, auto, guided, rtl, land)",
-    category: "flight",
-    command: "mavlink_shell 'mode ${mode}'",
-    parameters: [{ name: "mode", description: "Flight mode name", default: "loiter" }]
-  },
 
-  // Navigation Commands
-  {
-    id: "goto_waypoint",
-    name: "Go to Waypoint",
-    description: "Navigate to specified waypoint number",
-    category: "navigation",
-    command: "mavlink_shell 'wp set ${waypoint_id}'",
-    parameters: [{ name: "waypoint_id", description: "Waypoint number", default: "1" }]
-  },
-  {
-    id: "set_waypoint",
-    name: "Set Waypoint",
-    description: "Creates a new waypoint at specified coordinates",
-    category: "navigation",
-    command: "mavlink_shell 'wp add ${lat} ${lon} ${alt}'",
-    parameters: [
-      { name: "lat", description: "Latitude", default: "36.0957" },
-      { name: "lon", description: "Longitude", default: "-79.4378" },
-      { name: "alt", description: "Altitude (m)", default: "30" }
-    ]
-  },
-  {
-    id: "clear_waypoints",
-    name: "Clear Waypoints",
-    description: "Removes all waypoints from mission",
-    category: "navigation",
-    command: "mavlink_shell 'wp clear'",
-  },
+  // Mission Commands
   {
     id: "start_mission",
     name: "Start Mission",
@@ -473,223 +212,24 @@ const defaultCommands: SystemCommand[] = [
     category: "navigation",
     command: "mavlink_shell 'mode auto'",
   },
-  {
-    id: "set_home",
-    name: "Set Home Position",
-    description: "Sets current position as home/launch point",
-    category: "navigation",
-    command: "mavlink_shell 'set_home ${lat} ${lon} ${alt}'",
-    parameters: [
-      { name: "lat", description: "Latitude", default: "current" },
-      { name: "lon", description: "Longitude", default: "current" },
-      { name: "alt", description: "Altitude (m)", default: "current" }
-    ]
-  },
-  {
-    id: "get_mission_status",
-    name: "Get Mission Status",
-    description: "Returns current mission progress and active waypoint",
-    category: "navigation",
-    command: "mavlink_shell 'status mission'",
-  },
 
-  // Telemetry Commands - Orange Cube+ Sensors
+  // Configuration read-back (no lease, no write)
   {
-    id: "get_attitude",
-    name: "Get Attitude (Pitch/Roll/Yaw)",
-    description: "Retrieves current pitch, roll, and yaw angles from IMU",
+    id: "fence_status",
+    name: "Show Geofence Setting",
+    description: "Reads FENCE_ENABLE from the flight controller (0 off, 1 on)",
     category: "telemetry",
-    command: "mavlink_shell 'status attitude'",
+    command: "mavlink_shell 'param show FENCE_ENABLE'",
   },
   {
-    id: "get_position",
-    name: "Get Position (Lat/Lon/Alt)",
-    description: "Retrieves current GPS position and altitude",
+    id: "lidar_status",
+    name: "Show Rangefinder Type",
+    description: "Reads RNGFND1_TYPE from the flight controller (0 means no rangefinder configured)",
     category: "telemetry",
-    command: "mavlink_shell 'status gps'",
-  },
-  {
-    id: "get_heading",
-    name: "Get Compass Heading",
-    description: "Retrieves current magnetometer/compass heading",
-    category: "telemetry",
-    command: "mavlink_shell 'status compass'",
-  },
-  {
-    id: "get_dist_home",
-    name: "Get Distance to Home",
-    description: "Calculates distance from current position to home",
-    category: "telemetry",
-    command: "mavlink_shell 'status home'",
-  },
-  {
-    id: "get_battery",
-    name: "Get Battery Status",
-    description: "Retrieves battery voltage and remaining capacity",
-    category: "telemetry",
-    command: "mavlink_shell 'status battery'",
-  },
-  {
-    id: "get_motor_status",
-    name: "Get Motor Status",
-    description: "Retrieves RPM, temperature, and current for all motors",
-    category: "telemetry",
-    command: "mavlink_shell 'status motors'",
-  },
-  {
-    id: "get_accelerometer",
-    name: "Get Accelerometer Data",
-    description: "Reads Orange Cube+ accelerometer X/Y/Z values (m/s²)",
-    category: "telemetry",
-    command: "mavlink_shell 'status accel'",
-  },
-  {
-    id: "get_gyroscope",
-    name: "Get Gyroscope Data",
-    description: "Reads Orange Cube+ gyroscope angular rates (rad/s)",
-    category: "telemetry",
-    command: "mavlink_shell 'status gyro'",
-  },
-  {
-    id: "get_barometer1",
-    name: "Get Barometer 1 Data",
-    description: "Reads primary barometer pressure and altitude (Orange Cube+)",
-    category: "telemetry",
-    command: "mavlink_shell 'status baro1'",
-  },
-  {
-    id: "get_barometer2",
-    name: "Get Barometer 2 Data",
-    description: "Reads secondary barometer pressure and altitude (Orange Cube+)",
-    category: "telemetry",
-    command: "mavlink_shell 'status baro2'",
-  },
-  {
-    id: "get_magnetometer",
-    name: "Get Magnetometer Data",
-    description: "Reads Orange Cube+ magnetometer/compass raw values",
-    category: "telemetry",
-    command: "mavlink_shell 'status mag'",
-  },
-  {
-    id: "get_adsb",
-    name: "Get ADS-B Data",
-    description: "Retrieves nearby aircraft from ADSB Carrier Board receiver",
-    category: "telemetry",
-    command: "mavlink_shell 'adsb list'",
-  },
-  {
-    id: "get_adsb_config",
-    name: "Get ADS-B Configuration",
-    description: "Shows ADSB receiver settings and status",
-    category: "telemetry",
-    command: "mavlink_shell 'adsb status'",
-  },
-  {
-    id: "set_adsb_range",
-    name: "Set ADS-B Range",
-    description: "Configures ADS-B detection range in nautical miles",
-    category: "telemetry",
-    command: "mavlink_shell 'adsb range ${range}'",
-    parameters: [{ name: "range", description: "Range in NM", default: "10" }]
-  },
-  // Here3+ GPS Module Commands
-  {
-    id: "get_here3_gps",
-    name: "Get Here3+ GPS Data",
-    description: "Reads u-blox M8P-2 GNSS position (GPS/GLONASS/Galileo/BeiDou)",
-    category: "telemetry",
-    command: "mavlink_shell 'status gps2'",
-  },
-  {
-    id: "get_here3_rtk",
-    name: "Get Here3+ RTK Status",
-    description: "Shows RTK fix status and accuracy from Here3+ GPS",
-    category: "telemetry",
-    command: "mavlink_shell 'status rtk'",
-  },
-  {
-    id: "get_here3_accel",
-    name: "Get Here3+ Accelerometer",
-    description: "Reads Here3+ GPS module internal accelerometer",
-    category: "telemetry",
-    command: "mavlink_shell 'can read gps accel'",
-  },
-  {
-    id: "get_here3_gyro",
-    name: "Get Here3+ Gyroscope",
-    description: "Reads Here3+ GPS module internal gyroscope",
-    category: "telemetry",
-    command: "mavlink_shell 'can read gps gyro'",
-  },
-  {
-    id: "get_here3_compass",
-    name: "Get Here3+ RM3100 Compass",
-    description: "Reads Here3+ RM3100 high-precision compass data",
-    category: "telemetry",
-    command: "mavlink_shell 'can read gps compass'",
-  },
-  {
-    id: "get_here3_baro",
-    name: "Get Here3+ MS5611 Barometer",
-    description: "Reads Here3+ MS5611 barometer pressure and temperature",
-    category: "telemetry",
-    command: "mavlink_shell 'can read gps baro'",
-  },
-  {
-    id: "get_here3_led",
-    name: "Get Here3+ LED Status",
-    description: "Shows Here3+ Status LED current state and color",
-    category: "telemetry",
-    command: "mavlink_shell 'can read gps led'",
-  },
-  {
-    id: "set_here3_led",
-    name: "Set Here3+ LED Color",
-    description: "Sets Here3+ Status LED color (for testing)",
-    category: "telemetry",
-    command: "mavlink_shell 'can write gps led ${color}'",
-    parameters: [{ name: "color", description: "LED color (red/green/blue/off)", default: "green" }]
-  },
-  // LiDAR Commands
-  {
-    id: "get_lidar",
-    name: "Get LW20/HA LiDAR Range",
-    description: "Reads current distance measurement from LiDAR sensor",
-    category: "telemetry",
-    command: "mavlink_shell 'status lidar'",
-  },
-  {
-    id: "get_lidar_config",
-    name: "Get LiDAR Configuration",
-    description: "Shows LW20/HA LiDAR settings (range, rate, mode)",
-    category: "telemetry",
-    command: "mavlink_shell 'lidar config'",
-  },
-  // Vibration & System Health
-  {
-    id: "get_vibration",
-    name: "Get Vibration Data",
-    description: "Reads accelerometer vibration levels and clipping",
-    category: "telemetry",
-    command: "mavlink_shell 'status vibration'",
-  },
-  {
-    id: "get_system_status",
-    name: "Get System Status",
-    description: "Shows overall system health and sensor status",
-    category: "telemetry",
-    command: "mavlink_shell 'status all'",
+    command: "mavlink_shell 'param show RNGFND1_TYPE'",
   },
 
   // Camera Commands
-  {
-    id: "capture_photo",
-    name: "Capture Photo",
-    description: "Takes a single photo from the gimbal camera",
-    category: "camera",
-    command: "gst-launch-1.0 v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink location=/tmp/capture_$(date +%s).jpg",
-  },
   {
     id: "gimbal_nadir",
     name: "Gimbal to Nadir",
@@ -704,175 +244,56 @@ const defaultCommands: SystemCommand[] = [
     category: "camera",
     command: "mavlink_shell 'gimbal pitch 0'",
   },
-  {
-    id: "gimbal_set",
-    name: "Set Gimbal Angle",
-    description: "Sets gimbal pitch angle (-90° to +45°)",
-    category: "camera",
-    command: "mavlink_shell 'gimbal pitch ${angle}'",
-    parameters: [{ name: "angle", description: "Pitch angle in degrees", default: "-45" }]
-  },
-  {
-    id: "switch_thermal",
-    name: "Switch to Thermal",
-    description: "Switches camera feed to thermal imaging (384x288)",
-    category: "camera",
-    command: "echo 'thermal' > /tmp/camera_mode",
-  },
-  {
-    id: "switch_visible",
-    name: "Switch to Visible",
-    description: "Switches camera feed to visible light (2K HD)",
-    category: "camera",
-    command: "echo 'visible' > /tmp/camera_mode",
-  },
-  {
-    id: "thermal_palette",
-    name: "Set Thermal Palette",
-    description: "Changes thermal camera color palette",
-    category: "camera",
-    command: "echo '${palette}' > /tmp/thermal_palette",
-    parameters: [{ name: "palette", description: "Palette (ironbow/rainbow/white-hot/black-hot)", default: "ironbow" }]
-  },
-
-  // Video Commands
-  {
-    id: "start_recording",
-    name: "Start Video Recording",
-    description: "Begins recording video from gimbal camera",
-    category: "video",
-    command: "gst-launch-1.0 -e v4l2src device=/dev/video0 ! videoconvert ! x264enc ! mp4mux ! filesink location=/recordings/video_$(date +%s).mp4 &",
-  },
-  {
-    id: "stop_recording",
-    name: "Stop Video Recording",
-    description: "Stops current video recording",
-    category: "video",
-    command: "pkill -SIGINT gst-launch",
-  },
-  {
-    id: "video_stream_start",
-    name: "Start Video Stream",
-    description: "Starts UDP video stream for remote viewing",
-    category: "video",
-    command: "gst-launch-1.0 v4l2src device=/dev/video0 ! videoconvert ! x264enc tune=zerolatency ! rtph264pay ! udpsink host=${stream_ip} port=5600 &",
-    parameters: [{ name: "stream_ip", description: "Stream destination IP", default: "192.168.1.100" }]
-  },
-  {
-    id: "video_stream_stop",
-    name: "Stop Video Stream",
-    description: "Stops active video stream",
-    category: "video",
-    command: "pkill -f 'gst-launch.*udpsink'",
-  },
-  {
-    id: "video_input_script",
-    name: "Video Input Configuration",
-    description: "Configures video input source and format",
-    category: "video",
-    command: "v4l2-ctl -d /dev/video0 --set-fmt-video=width=${width},height=${height},pixelformat=MJPG",
-    parameters: [
-      { name: "width", description: "Video width", default: "2560" },
-      { name: "height", description: "Video height", default: "1440" }
-    ]
-  },
-  {
-    id: "list_recordings",
-    name: "List Recordings",
-    description: "Shows all saved video recordings",
-    category: "video",
-    command: "ls -la /recordings/",
-  },
 
   // System Commands
   {
     id: "reboot_fc",
     name: "Reboot Flight Controller",
-    description: "Reboots the Orange Cube+ flight controller",
+    description: "Reboots the flight controller (refused while armed)",
     category: "system",
     command: "mavlink_shell 'reboot'",
-  },
-  {
-    id: "calibrate_compass",
-    name: "Calibrate Compass",
-    description: "Initiates compass calibration procedure",
-    category: "system",
-    command: "mavlink_shell 'compass calibrate'",
-  },
-  {
-    id: "calibrate_accel",
-    name: "Calibrate Accelerometer",
-    description: "Initiates accelerometer calibration",
-    category: "system",
-    command: "mavlink_shell 'accel calibrate'",
-  },
-  {
-    id: "calibrate_gyro",
-    name: "Calibrate Gyroscope",
-    description: "Initiates gyroscope calibration (keep drone still)",
-    category: "system",
-    command: "mavlink_shell 'gyro calibrate'",
-  },
-  {
-    id: "calibrate_baro",
-    name: "Calibrate Barometer",
-    description: "Calibrates barometers to current altitude",
-    category: "system",
-    command: "mavlink_shell 'baro calibrate'",
-  },
-  {
-    id: "check_prearm",
-    name: "Pre-Arm Check",
-    description: "Runs all pre-arm safety checks",
-    category: "system",
-    command: "mavlink_shell 'prearm_check'",
-  },
-  {
-    id: "get_params",
-    name: "List Parameters",
-    description: "Lists all flight controller parameters",
-    category: "system",
-    command: "mavlink_shell 'param show'",
-  },
-  {
-    id: "set_param",
-    name: "Set Parameter",
-    description: "Sets a flight controller parameter value",
-    category: "system",
-    command: "mavlink_shell 'param set ${param_name} ${value}'",
-    parameters: [
-      { name: "param_name", description: "Parameter name", default: "ARMING_CHECK" },
-      { name: "value", description: "Parameter value", default: "1" }
-    ]
-  },
-  {
-    id: "get_version",
-    name: "Get Firmware Version",
-    description: "Shows ArduPilot firmware version information",
-    category: "system",
-    command: "mavlink_shell 'version'",
-  },
-  {
-    id: "save_eeprom",
-    name: "Save to EEPROM",
-    description: "Saves current parameters to flight controller EEPROM",
-    category: "system",
-    command: "mavlink_shell 'param save'",
   },
 ];
 
 const filterSupported = (list: SystemCommand[]) =>
   list.filter((cmd) => isBackendSupportedTerminalCommand(String(cmd?.command || "")));
 
+/**
+ * The user's saved commands the backend can run, plus any built-in preset the
+ * saved list lacks (built-ins cannot be deleted, so a missing one is new, e.g.
+ * the parameter presets added with TERM-PRESETS).
+ */
+export function mergeWithBuiltInPresets(saved: SystemCommand[] | null | undefined): SystemCommand[] {
+  const supported = filterSupported(Array.isArray(saved) ? saved : []);
+  const ids = new Set(supported.map((c) => c.id));
+  return [...supported, ...DEFAULT_TERMINAL_COMMANDS.filter((c) => !ids.has(c.id))];
+}
+
+/** Hides parameter commands from a user the server would refuse them to (no fake buttons). */
+export function presetsForUser(list: SystemCommand[], canUseParameters: boolean): SystemCommand[] {
+  return canUseParameters ? list : list.filter((c) => !isTerminalParameterCommand(c.command));
+}
+
+/** "AVOID_ENABLE = 3" for a parameter command's result (param show value, param set readback). */
+export function describeTerminalResult(result: unknown): string | undefined {
+  const r = result as { name?: unknown; value?: unknown } | null | undefined;
+  if (!r || typeof r.name !== "string" || typeof r.value !== "number") return undefined;
+  return `${r.name} = ${r.value}`;
+}
+
+const CATEGORY_ORDER: SystemCommand["category"][] = ['arming', 'flight', 'navigation', 'payload', 'telemetry', 'camera', 'video', 'system'];
+
 export function TerminalCommandsPanel() {
   const { hasPermission } = usePermissions();
   const canRunTerminal = hasPermission('run_terminal');
+  // What the parameter panel needs (server: TERMINAL_PARAM_PERMISSIONS).
+  const canUseParameters = hasPermission('system_settings') && hasPermission('flight_control');
   const [commands, setCommands] = useState<SystemCommand[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedCommand, setSelectedCommand] = useState<SystemCommand | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editedCommand, setEditedCommand] = useState<SystemCommand | null>(null);
-  const [executionLog, setExecutionLog] = useState<{ command: string; timestamp: string; status: string }[]>([]);
+  const [executionLog, setExecutionLog] = useState<{ command: string; timestamp: string; status: string; detail?: string }[]>([]);
   const [activeCategory, setActiveCategory] = useState<string>('arming');
   const [showAddCommand, setShowAddCommand] = useState(false);
   const [newCommand, setNewCommand] = useState({
@@ -887,15 +308,23 @@ export function TerminalCommandsPanel() {
       setLoading(false);
       return;
     }
+    const showBuiltInsOnly = () => setCommands(filterSupported(DEFAULT_TERMINAL_COMMANDS));
     fetch("/api/terminal-commands")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.success && Array.isArray(data?.commands) && data.commands.length > 0) {
-          setCommands(filterSupported(data.commands));
+      .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => null) }))
+      .then(({ ok, data }) => {
+        const saved: SystemCommand[] | null =
+          ok && data?.success && Array.isArray(data?.commands) ? data.commands : null;
+        if (!saved) {
+          // The saved catalog could not be read (server error, refused): show the
+          // built-ins, but never write them over a catalog that may exist.
+          showBuiltInsOnly();
+          toast.warning("Could not load the saved command catalog; showing the built-in commands");
+        } else if (saved.length > 0) {
+          setCommands(mergeWithBuiltInPresets(saved));
         } else {
           // First load (or user has cleared everything) — seed the editable
           // catalog with the built-in defaults and persist so reloads keep them.
-          const seeded = filterSupported(defaultCommands);
+          const seeded = filterSupported(DEFAULT_TERMINAL_COMMANDS);
           setCommands(seeded);
           fetch("/api/terminal-commands", {
             method: "PUT",
@@ -904,7 +333,7 @@ export function TerminalCommandsPanel() {
           }).catch(() => {});
         }
       })
-      .catch(() => setCommands(filterSupported(defaultCommands)))
+      .catch(showBuiltInsOnly)
       .finally(() => setLoading(false));
   }, [canRunTerminal]);
 
@@ -946,15 +375,21 @@ export function TerminalCommandsPanel() {
         payload: { command: cmd.command },
         timeoutMs: 15000,
       });
+      const detail = describeTerminalResult(command?.result);
       setExecutionLog((prev) =>
-        [{ command: cmd.command, timestamp: new Date().toISOString(), status: String(command?.status || "acked") }, ...prev].slice(0, 50),
+        [{ command: cmd.command, timestamp: new Date().toISOString(), status: String(command?.status || "acked"), detail }, ...prev].slice(0, 50),
       );
 
       setCommands(prev => prev.map(c => c.id === cmd.id ? { ...c, lastExecuted: new Date().toISOString() } : c));
-      toast.success(`Executed: ${cmd.name}`);
+      toast.success(detail ? `${cmd.name}: ${detail}` : `Executed: ${cmd.name}`);
     } catch (error) {
       setExecutionLog((prev) =>
-        [{ command: cmd.command, timestamp: new Date().toISOString(), status: "failed" }, ...prev].slice(0, 50),
+        [{
+          command: cmd.command,
+          timestamp: new Date().toISOString(),
+          status: "failed",
+          detail: error instanceof Error ? error.message : undefined,
+        }, ...prev].slice(0, 50),
       );
       toast.error(error instanceof Error ? error.message : "Command execution failed");
     }
@@ -995,7 +430,7 @@ export function TerminalCommandsPanel() {
 
   const handleReset = () => {
     if (confirm("Reset all commands to defaults? Your customizations will be lost.")) {
-      const defaults = filterSupported(defaultCommands);
+      const defaults = filterSupported(DEFAULT_TERMINAL_COMMANDS);
       setCommands(defaults);
       void persistCommands(defaults);
       toast.success("Commands reset to defaults");
@@ -1009,6 +444,10 @@ export function TerminalCommandsPanel() {
     }
     if (!isBackendSupportedTerminalCommand(newCommand.command)) {
       toast.error("Only commands with a safe backend implementation can be added here.");
+      return;
+    }
+    if (isTerminalParameterCommand(newCommand.command) && !canUseParameters) {
+      toast.error("Parameter commands need the System Settings and Flight Control permissions.");
       return;
     }
     const cmd: SystemCommand = {
@@ -1052,8 +491,10 @@ export function TerminalCommandsPanel() {
     }
   };
 
-  const categories = ['arming', 'flight', 'navigation', 'telemetry', 'camera', 'video', 'system'];
-  const filteredCommands = commands.filter(c => c.category === activeCategory);
+  const visibleCommands = presetsForUser(commands, canUseParameters);
+  // Only categories with commands get a tab (payload included: the gripper presets had no tab).
+  const categories = CATEGORY_ORDER.filter((cat) => visibleCommands.some((c) => c.category === cat));
+  const filteredCommands = visibleCommands.filter(c => c.category === activeCategory);
 
   // Show loading
   if (loading) {
@@ -1089,15 +530,15 @@ export function TerminalCommandsPanel() {
       <div className="w-80 border-r border-border bg-card/50 flex flex-col shrink-0">
         <div className="p-4 border-b border-border">
           <div className="flex items-center justify-between mb-2">
-            <h3 className="font-bold text-lg flex items-center gap-2">
+            <h2 className="font-bold text-lg flex items-center gap-2">
               <Terminal className="h-5 w-5 text-primary" />
               Safe Commands
-            </h3>
+            </h2>
             <div className="flex gap-1">
-              <Button size="sm" variant="default" onClick={() => setShowAddCommand(true)} data-testid="button-add-command">
+              <Button aria-label="Add command" size="sm" variant="default" onClick={() => setShowAddCommand(true)} data-testid="button-add-command">
                 <Plus className="h-4 w-4" />
               </Button>
-              <Button size="sm" variant="outline" onClick={handleReset} data-testid="button-reset-commands">
+              <Button aria-label="Reset commands to defaults" size="sm" variant="outline" onClick={handleReset} data-testid="button-reset-commands">
                 <RefreshCw className="h-4 w-4" />
               </Button>
             </div>
@@ -1110,19 +551,19 @@ export function TerminalCommandsPanel() {
           
           {showAddCommand && (
             <div className="mt-3 p-3 bg-muted/30 rounded-lg space-y-2">
-              <Input 
+              <Input aria-label="Command name" 
                 placeholder="Command name"
                 value={newCommand.name}
                 onChange={(e) => setNewCommand(prev => ({ ...prev, name: e.target.value }))}
                 data-testid="input-new-command-name"
               />
-              <Input 
+              <Input aria-label="Description" 
                 placeholder="Description"
                 value={newCommand.description}
                 onChange={(e) => setNewCommand(prev => ({ ...prev, description: e.target.value }))}
                 data-testid="input-new-command-desc"
               />
-              <Textarea 
+              <Textarea aria-label="Command" 
                 placeholder="mavlink_shell 'your command here'"
                 value={newCommand.command}
                 onChange={(e) => setNewCommand(prev => ({ ...prev, command: e.target.value }))}
@@ -1138,15 +579,16 @@ export function TerminalCommandsPanel() {
                   <option value="arming">Arming</option>
                   <option value="flight">Flight</option>
                   <option value="navigation">Navigation</option>
+                  <option value="payload">Payload</option>
                   <option value="telemetry">Telemetry</option>
                   <option value="camera">Camera</option>
                   <option value="video">Video</option>
                   <option value="system">System</option>
                 </select>
-                <Button size="sm" variant="outline" onClick={() => setShowAddCommand(false)}>
+                <Button aria-label="Cancel adding command" size="sm" variant="outline" onClick={() => setShowAddCommand(false)}>
                   <X className="h-4 w-4" />
                 </Button>
-                <Button size="sm" onClick={handleAddCommand} data-testid="button-save-new-command">
+                <Button aria-label="Save command" size="sm" onClick={handleAddCommand} data-testid="button-save-new-command">
                   <Check className="h-4 w-4" />
                 </Button>
               </div>
@@ -1201,7 +643,7 @@ export function TerminalCommandsPanel() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="font-medium text-sm flex items-center gap-1">
-                        {cmd.name}
+                        <button type="button" className="text-left rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-pressed={selectedCommand?.id === cmd.id}>{cmd.name}</button>
                         {cmd.id.startsWith('custom_') && (
                           <Badge variant="outline" className="text-[8px] h-4">Custom</Badge>
                         )}
@@ -1212,7 +654,7 @@ export function TerminalCommandsPanel() {
                     </div>
                     <div className="flex gap-1">
                       {cmd.id.startsWith('custom_') && (
-                        <Button 
+                        <Button aria-label={`Delete ${cmd.name}`} 
                           size="icon" 
                           variant="ghost" 
                           className="h-6 w-6 shrink-0 text-destructive hover:text-destructive"
@@ -1222,7 +664,7 @@ export function TerminalCommandsPanel() {
                           <Trash2 className="h-3 w-3" />
                         </Button>
                       )}
-                      <Button 
+                      <Button aria-label={`Run ${cmd.name}`} 
                         size="icon" 
                         variant="ghost" 
                         className="h-6 w-6 shrink-0"
@@ -1293,7 +735,7 @@ export function TerminalCommandsPanel() {
                   <Terminal className="h-4 w-4" />
                   Command Script
                 </Label>
-                <Textarea 
+                <Textarea aria-label="Command Script" 
                   value={isEditing ? editedCommand?.command || "" : selectedCommand.command}
                   onChange={(e) => setEditedCommand(prev => prev ? { ...prev, command: e.target.value } : null)}
                   disabled={!isEditing}
@@ -1310,7 +752,7 @@ export function TerminalCommandsPanel() {
                     {(isEditing ? editedCommand?.parameters : selectedCommand.parameters)?.map((param, idx) => (
                       <div key={idx} className="p-3 bg-muted/30 rounded-lg">
                         <Label className="text-xs text-muted-foreground">${param.name}</Label>
-                        <Input 
+                        <Input aria-label={param.name} 
                           value={param.default}
                           onChange={(e) => {
                             if (!editedCommand) return;
@@ -1333,7 +775,7 @@ export function TerminalCommandsPanel() {
               <div className="space-y-2">
                 <Label>Description</Label>
                 {isEditing ? (
-                  <Input 
+                  <Input aria-label="Description" 
                     value={editedCommand?.description || ""}
                     onChange={(e) => setEditedCommand(prev => prev ? { ...prev, description: e.target.value } : null)}
                     data-testid="input-command-description"
@@ -1355,11 +797,17 @@ export function TerminalCommandsPanel() {
                 </Label>
                 <div className="max-h-40 overflow-auto bg-muted/30 rounded-lg p-2 space-y-1">
                   {executionLog.filter(l => l.command === selectedCommand.command).slice(0, 5).map((log, idx) => (
-                    <div key={idx} className="flex items-center justify-between text-xs p-1 bg-background/50 rounded">
-                      <span className="text-muted-foreground">{new Date(log.timestamp).toLocaleString()}</span>
-                      <Badge variant="outline" className="text-emerald-500 border-emerald-500/30">
-                        {log.status}
-                      </Badge>
+                    <div key={idx} className="text-xs p-1 bg-background/50 rounded">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">{new Date(log.timestamp).toLocaleString()}</span>
+                        <Badge
+                          variant="outline"
+                          className={log.status === "failed" ? "text-red-500 border-red-500/30" : "text-emerald-500 border-emerald-500/30"}
+                        >
+                          {log.status}
+                        </Badge>
+                      </div>
+                      {log.detail && <p className="mt-1 font-mono break-words" data-testid="text-command-result">{log.detail}</p>}
                     </div>
                   ))}
                   {executionLog.filter(l => l.command === selectedCommand.command).length === 0 && (

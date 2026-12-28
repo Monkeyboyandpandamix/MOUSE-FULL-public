@@ -1,4 +1,6 @@
 @echo off
+REM Run from the project folder, wherever the script was started from.
+cd /d "%~dp0"
 setlocal EnableExtensions EnableDelayedExpansion
 title M.O.U.S.E. Ground Control Station
 echo.

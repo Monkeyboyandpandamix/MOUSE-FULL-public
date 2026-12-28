@@ -1,29 +1,28 @@
 import { Badge } from "@/components/ui/badge";
+import { normalizeWsTelemetry } from "@/lib/telemetryNormalize";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { 
-  Wifi, 
-  Battery, 
-  Signal, 
-  Satellite, 
+import {
+  Wifi,
+  Battery,
+  Signal,
+  Satellite,
   Gamepad2,
   AlertTriangle,
   Settings,
   MessageSquare,
-  Mic,
   CheckCircle,
   XCircle,
   LogOut,
   User,
   Plane,
   ChevronDown,
-  RefreshCw,
   Send,
   Edit2,
   Trash2,
   X,
   Check,
-  ListChecks
+  ListChecks,
 } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import {
@@ -36,16 +35,15 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { Drone, UserMessage, MessageRecipient, UserGroup } from "@shared/schema";
+import type { UserMessage, MessageRecipient, UserGroup } from "@shared/schema";
 import { dispatchBackendCommand } from "@/lib/commandService";
 import { useAppState } from "@/contexts/AppStateContext";
+import { usePermissions } from "@/hooks/usePermissions";
 import { clearStoredSession, readStoredSessionToken, writeStoredSelectedDrone } from "@/lib/clientState";
+import { recheckSession } from "@/lib/sessionExpiry";
 import { queryClient } from "@/lib/queryClient";
-
-interface UserSession {
-  user: { id: string; username: string; role: string } | null;
-  isLoggedIn: boolean;
-}
+import { clickOnEnterOrSpace } from "@/lib/a11y";
+import { cn } from "@/lib/utils";
 
 interface MentionOption {
   id: string;
@@ -60,20 +58,37 @@ interface TopBarProps {
   onSettingsClick?: () => void;
 }
 
+/**
+ * What the top bar knows about the selected vehicle. A value the vehicle has
+ * not reported is null and shown as "--": it is not counted as a fault, since
+ * equipment varies (no RC receiver RSSI, no rangefinder fitted, ...).
+ */
 interface SystemDiagnostics {
-  gpsConnected: boolean;
-  gpsCount: number;
-  rcSignal: number;
-  telemetryLink: number;
-  batteryVoltage: number;
-  batteryPercent: number;
-  fcConnected: boolean;
-  lidarConnected: boolean;
-  cameraConnected: boolean;
+  gpsCount: number | null;
+  rcSignal: number | null;
+  batteryVoltage: number | null;
+  batteryPercent: number | null;
+  lidarConnected: boolean | null;
+  flightMode: string | null;
+  armed: boolean | null;
+  lastTelemetryAt: number;
 }
+
+/** Telemetry older than this means the link is lost (the stream sends rows several times a second). */
+const TELEMETRY_STALE_MS = 5000;
+
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 export function TopBar({ onSettingsClick }: TopBarProps) {
   const { session, selectedDrone, clearSession, selectDrone } = useAppState();
+  // SOS sends LAND, which the server only takes from users with flight_control.
+  const { hasPermission } = usePermissions();
+  const canFlightControl = hasPermission("flight_control");
+  // The WebSocket handler below lives as long as the socket; it must read the
+  // selection as it is now, not as it was when the socket connected, or an
+  // update for a drone the operator has left re-selects it as the command target.
+  const liveSelectedDroneRef = useRef(selectedDrone);
+  liveSelectedDroneRef.current = selectedDrone;
   const [time, setTime] = useState(new Date());
   const [manualOverride, setManualOverride] = useState(false);
   const [manualReady, setManualReady] = useState(true);
@@ -217,23 +232,28 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
               m.id === data.id ? { ...m, deleted: true, content: "[Message deleted]" } : m
             ));
           } else if (type === 'telemetry' || type === 'telemetry_recorded') {
-            const normalized = {
-              ...data,
-              position: data.position || (
-                typeof data.latitude === 'number' && typeof data.longitude === 'number'
-                  ? { lat: data.latitude, lng: data.longitude }
-                  : undefined
-              ),
-              heading: data.heading ?? data.yaw ?? 0,
-              groundSpeed: data.groundSpeed ?? data.speed ?? 0,
-              source: 'ws',
-            };
+            const normalized = normalizeWsTelemetry(data);
+            // Every drone's telemetry, for views that show the whole fleet.
+            window.dispatchEvent(new CustomEvent('fleet-telemetry-update', { detail: normalized }));
+            // 'telemetry-update' means the selected drone: the client failsafes,
+            // automation triggers, arm state and the ML navigator all act on it and
+            // send their commands to the selected drone. The server streams several
+            // drones at once, so another drone's readings must not reach them.
+            const fromDrone = normalized?.droneId != null ? String(normalized.droneId) : null;
+            const selectedId = liveSelectedDroneRef.current?.id != null ? String(liveSelectedDroneRef.current.id) : null;
+            if (fromDrone && selectedId && fromDrone !== selectedId) return;
             (window as any).__currentTelemetry = normalized;
             window.dispatchEvent(new CustomEvent('telemetry-update', { detail: normalized }));
           } else if (type === 'sensor_data') {
             window.dispatchEvent(new CustomEvent('sensor-update', { detail: data }));
           } else if (type === 'motor_telemetry') {
             window.dispatchEvent(new CustomEvent('motor-telemetry-update', { detail: data }));
+          } else if (type === 'motor_alert') {
+            window.dispatchEvent(new CustomEvent('motor-alert', { detail: data }));
+          } else if (type === 'motor_autoland') {
+            window.dispatchEvent(new CustomEvent('motor-autoland', { detail: data }));
+          } else if (type === 'airframe') {
+            window.dispatchEvent(new CustomEvent('airframe-detected', { detail: data }));
           } else if (type === 'adsb' || type === 'adsb_update') {
             window.dispatchEvent(new CustomEvent('adsb-update', { detail: data }));
           } else if (type === 'audio_output_selected') {
@@ -251,20 +271,23 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
             window.dispatchEvent(new CustomEvent('audio-buzzer-played', { detail: data }));
           } else if (type === 'drone_added' || type === 'drone_updated') {
             void queryClient.invalidateQueries({ queryKey: ["/api/drones"] });
-            if (selectedDrone?.id && String(data?.id) === String(selectedDrone.id)) {
+            const current = liveSelectedDroneRef.current;
+            if (current?.id && String(data?.id) === String(current.id)) {
               writeStoredSelectedDrone(data);
               selectDrone(data);
             }
           } else if (type === 'drone_location') {
             void queryClient.invalidateQueries({ queryKey: ["/api/drones"] });
-            if (selectedDrone?.id && String(data?.id) === String(selectedDrone.id)) {
-              const nextDrone = { ...selectedDrone, ...data };
+            const current = liveSelectedDroneRef.current;
+            if (current?.id && String(data?.id) === String(current.id)) {
+              const nextDrone = { ...current, ...data };
               writeStoredSelectedDrone(nextDrone);
               selectDrone(nextDrone);
             }
           } else if (type === 'drone_removed') {
             void queryClient.invalidateQueries({ queryKey: ["/api/drones"] });
-            if (selectedDrone?.id && String(data?.id) === String(selectedDrone.id)) {
+            const current = liveSelectedDroneRef.current;
+            if (current?.id && String(data?.id) === String(current.id)) {
               selectDrone(null);
               toast.warning("Selected drone was removed");
             }
@@ -284,6 +307,20 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
               void queryClient.invalidateQueries({ queryKey: ["/api/missions", data.missionId] });
             }
             window.dispatchEvent(new CustomEvent('mission-updated', { detail: data }));
+          } else if (type === 'follow_status') {
+            // AI follow (server/services/followService.ts): TrackingPanel / VideoFeed listen.
+            window.dispatchEvent(new CustomEvent('follow-status', { detail: data }));
+          } else if (type === 'gps_denied_event') {
+            // GPS loss / EKF source switch reported by the server telemetry stream.
+            window.dispatchEvent(new CustomEvent('gps-denied-event', { detail: data }));
+            const text = `Navigation: ${String(data?.message || data?.event || 'event')}`;
+            if (data?.severity === 'critical') toast.error(text);
+            else if (data?.severity === 'info') toast.info(text);
+            else toast.warning(text);
+          } else if (type === 'auth_revoked' || type === 'auth_failed') {
+            // The server ended or refused this session; confirm over HTTP and
+            // return to the login screen if it is really gone.
+            void recheckSession();
           } else if (type === 'geofence_breach') {
             window.dispatchEvent(new CustomEvent('geofence-breach', { detail: data }));
             if (data?.cleared) {
@@ -300,8 +337,10 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event?: CloseEvent) => {
         window.dispatchEvent(new CustomEvent('connection-lost', { detail: { source: 'websocket' } }));
+        // 1008 (policy violation): the server closed the socket over authentication.
+        if (event?.code === 1008) void recheckSession();
         if (tornDown) return;
         const delay = Math.min(INITIAL_RECONNECT_DELAY_MS * Math.pow(2, attempt), MAX_RECONNECT_DELAY_MS);
         reconnectTimeout = setTimeout(() => connect(attempt + 1), delay);
@@ -597,6 +636,10 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
 
   const handleEmergencyLand = async () => {
     if (emergencyBusy) return;
+    if (!canFlightControl) {
+      toast.error("Emergency LAND needs the flight control permission");
+      return;
+    }
     if (!confirm("EMERGENCY LANDING: This will immediately command LAND. Continue?")) {
       return;
     }
@@ -616,48 +659,89 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
   
   // Real diagnostics from WebSocket - defaults to disconnected state
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostics>({
-    gpsConnected: false,
-    gpsCount: 0,
-    rcSignal: 0,
-    telemetryLink: 0,
-    batteryVoltage: 0,
-    batteryPercent: 0,
-    fcConnected: false,
-    lidarConnected: false,
-    cameraConnected: false
+    gpsCount: null,
+    rcSignal: null,
+    batteryVoltage: null,
+    batteryPercent: null,
+    lidarConnected: null,
+    flightMode: null,
+    armed: null,
+    lastTelemetryAt: 0,
   });
+  const selectedDroneIdRef = useRef<string | null>(null);
+  selectedDroneIdRef.current = selectedDrone?.id != null ? String(selectedDrone.id) : null;
+
+  // A different drone starts from "nothing reported", not from the last one's readings.
+  useEffect(() => {
+    setDiagnostics({ gpsCount: null, rcSignal: null, batteryVoltage: null, batteryPercent: null, lidarConnected: null, flightMode: null, armed: null, lastTelemetryAt: 0 });
+  }, [selectedDrone?.id]);
 
   // Listen for telemetry updates from WebSocket
   useEffect(() => {
     const handleTelemetry = (e: CustomEvent) => {
       const data = e.detail;
-      if (data) {
-        setDiagnostics(prev => ({
-          ...prev,
-          gpsConnected: data.gpsSatellites > 0,
-          gpsCount: data.gpsSatellites || 0,
-          batteryVoltage: data.batteryVoltage || 0,
-          batteryPercent: data.batteryPercent || 0,
-          fcConnected: true,
-          telemetryLink: 100,
-        }));
-      }
+      if (!data) return;
+      // Another drone's telemetry must not show as the selected drone's.
+      const from = data.droneId != null ? String(data.droneId) : null;
+      if (from && selectedDroneIdRef.current && from !== selectedDroneIdRef.current) return;
+      const rangefinder = num(data.rangefinderDistance ?? data.lidarDistance ?? data.rangefinder);
+      setDiagnostics(prev => ({
+        ...prev,
+        gpsCount: num(data.gpsSatellites) ?? prev.gpsCount,
+        rcSignal: num(data.rcRssi ?? data.rssi) ?? prev.rcSignal,
+        batteryVoltage: num(data.batteryVoltage) ?? prev.batteryVoltage,
+        batteryPercent: num(data.batteryPercent) ?? prev.batteryPercent,
+        lidarConnected: rangefinder !== null ? true : prev.lidarConnected,
+        flightMode: typeof data.flightMode === "string" && data.flightMode ? data.flightMode : prev.flightMode,
+        armed: typeof data.armed === "boolean" ? data.armed : prev.armed,
+        lastTelemetryAt: Date.now(),
+      }));
     };
     window.addEventListener('telemetry-update' as any, handleTelemetry);
     return () => window.removeEventListener('telemetry-update' as any, handleTelemetry);
   }, []);
 
   // Calculate auto system status based on diagnostics
+  // `time` ticks every second, so freshness is re-evaluated even when no telemetry arrives.
+  const telemetryFresh = diagnostics.lastTelemetryAt > 0 && time.getTime() - diagnostics.lastTelemetryAt < TELEMETRY_STALE_MS;
+  const fcConnected = telemetryFresh;
+  const gpsOk = diagnostics.gpsCount !== null && diagnostics.gpsCount >= 6;
+
+  // Safety-relevant changes are announced assertively to screen readers (they
+  // interrupt): telemetry lost/restored, arming, flight mode. Readiness stays polite.
+  const [criticalAnnouncement, setCriticalAnnouncement] = useState("");
+  const announcedRef = useRef<{ fresh: boolean; armed: boolean | null; mode: string | null }>({ fresh: false, armed: null, mode: null });
+  useEffect(() => {
+    const prev = announcedRef.current;
+    const parts: string[] = [];
+    if (prev.fresh && !telemetryFresh) parts.push("Telemetry lost");
+    if (!prev.fresh && telemetryFresh && diagnostics.lastTelemetryAt > 0 && prev.armed !== null) parts.push("Telemetry restored");
+    if (telemetryFresh && diagnostics.armed !== null && prev.armed !== null && diagnostics.armed !== prev.armed) {
+      parts.push(diagnostics.armed ? "Armed" : "Disarmed");
+    }
+    if (telemetryFresh && diagnostics.flightMode && prev.mode && diagnostics.flightMode !== prev.mode) {
+      parts.push(`Mode ${diagnostics.flightMode}`);
+    }
+    announcedRef.current = {
+      fresh: telemetryFresh,
+      armed: telemetryFresh ? diagnostics.armed : prev.armed,
+      mode: telemetryFresh ? diagnostics.flightMode : prev.mode,
+    };
+    if (parts.length) setCriticalAnnouncement(parts.join(". "));
+  }, [telemetryFresh, diagnostics.armed, diagnostics.flightMode, diagnostics.lastTelemetryAt]);
+
   const calculateSystemStatus = (): { ready: boolean; issues: string[] } => {
     const issues: string[] = [];
-    
-    if (!diagnostics.fcConnected) issues.push("Flight controller disconnected");
-    if (!diagnostics.gpsConnected || diagnostics.gpsCount < 6) issues.push("GPS signal weak");
-    if (diagnostics.rcSignal < 50) issues.push("RC signal low");
-    if (diagnostics.telemetryLink < 50) issues.push("Telemetry link weak");
-    if (diagnostics.batteryPercent < 20) issues.push("Battery critical");
-    if (!diagnostics.lidarConnected) issues.push("Lidar disconnected");
-    
+    if (!fcConnected) {
+      issues.push(diagnostics.lastTelemetryAt > 0 ? "Telemetry lost" : "Flight controller not connected");
+      return { ready: false, issues };
+    }
+    if (!gpsOk) issues.push(diagnostics.gpsCount === null ? "GPS not reported" : "GPS signal weak");
+    if (diagnostics.batteryPercent === null) issues.push("Battery level not reported");
+    else if (diagnostics.batteryPercent < 20) issues.push("Battery critical");
+    // Reported only when the vehicle sends them; absent equipment is not a fault.
+    if (diagnostics.rcSignal !== null && diagnostics.rcSignal < 50) issues.push("RC signal low");
+    if (diagnostics.lidarConnected === false) issues.push("Lidar disconnected");
     return { ready: issues.length === 0, issues };
   };
 
@@ -699,11 +783,11 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
               <Plane className="h-4 w-4 text-primary" />
               <div className="text-xs">
                 <span className="font-bold">{selectedDrone.callsign}</span>
-                <span className="text-muted-foreground ml-2 hidden sm:inline">{selectedDrone.name}</span>
+                <span className="text-muted-foreground ml-2 hidden xl:inline">{selectedDrone.name}</span>
               </div>
               <Badge 
                 variant="outline" 
-                className={`text-[10px] px-1.5 py-0 ${
+                className={`hidden lg:inline-flex text-[10px] px-1.5 py-0 ${
                   selectedDrone.status === 'flying' ? 'text-blue-500 border-blue-500' :
                   selectedDrone.status === 'online' ? 'text-emerald-500 border-emerald-500' :
                   selectedDrone.status === 'armed' ? 'text-amber-500 border-amber-500' :
@@ -720,6 +804,8 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
         {/* System Ready Status with Popover for manual override */}
         <Popover>
           <PopoverTrigger asChild>
+            {/* A real button so the diagnostics popover opens from the keyboard. */}
+            <button type="button" className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`System status: ${isReady ? "ready" : "check system"}${manualOverride ? " (manual override)" : ""}. Show diagnostics`}>
             <Badge 
               variant="outline" 
               className={`cursor-pointer px-3 font-mono ${
@@ -742,6 +828,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
               )}
               {manualOverride && <span className="ml-1 text-[10px]">(M)</span>}
             </Badge>
+            </button>
           </PopoverTrigger>
           <PopoverContent className="w-72 p-3" align="start">
             <div className="space-y-3">
@@ -749,7 +836,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                 <Label className="text-sm font-bold">System Diagnostics</Label>
                 <div className="flex items-center gap-2">
                   <Label className="text-xs text-muted-foreground">Manual</Label>
-                  <Switch 
+                  <Switch aria-label="Manual diagnostics override" 
                     checked={manualOverride}
                     onCheckedChange={setManualOverride}
                   />
@@ -785,52 +872,56 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
               <div className="space-y-2 text-xs">
                 <div className="flex items-center justify-between">
                   <span>Flight Controller</span>
-                  {diagnostics.fcConnected ? (
-                    <CheckCircle className="h-3 w-3 text-emerald-500" />
+                  {fcConnected ? (
+                    <CheckCircle role="img" aria-label="OK" className="h-3 w-3 text-emerald-500" />
                   ) : (
-                    <XCircle className="h-3 w-3 text-destructive" />
+                    <XCircle role="img" aria-label="Fault" className="h-3 w-3 text-destructive" />
                   )}
                 </div>
                 <div className="flex items-center justify-between">
-                  <span>GPS ({diagnostics.gpsCount} sats)</span>
-                  {diagnostics.gpsConnected && diagnostics.gpsCount >= 6 ? (
-                    <CheckCircle className="h-3 w-3 text-emerald-500" />
+                  <span>GPS ({diagnostics.gpsCount ?? "--"} sats)</span>
+                  {gpsOk ? (
+                    <CheckCircle role="img" aria-label="OK" className="h-3 w-3 text-emerald-500" />
                   ) : (
-                    <XCircle className="h-3 w-3 text-destructive" />
+                    <XCircle role="img" aria-label="Fault" className="h-3 w-3 text-destructive" />
+                  )}
+                </div>
+                {diagnostics.rcSignal !== null && (
+                  <div className="flex items-center justify-between">
+                    <span>RC Signal ({diagnostics.rcSignal}%)</span>
+                    {diagnostics.rcSignal >= 50 ? (
+                      <CheckCircle role="img" aria-label="OK" className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <XCircle role="img" aria-label="Fault" className="h-3 w-3 text-destructive" />
+                    )}
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <span>Telemetry {telemetryFresh ? "(live)" : diagnostics.lastTelemetryAt > 0 ? "(lost)" : "(none)"}</span>
+                  {telemetryFresh ? (
+                    <CheckCircle role="img" aria-label="OK" className="h-3 w-3 text-emerald-500" />
+                  ) : (
+                    <XCircle role="img" aria-label="Fault" className="h-3 w-3 text-destructive" />
                   )}
                 </div>
                 <div className="flex items-center justify-between">
-                  <span>RC Signal ({diagnostics.rcSignal}%)</span>
-                  {diagnostics.rcSignal >= 50 ? (
-                    <CheckCircle className="h-3 w-3 text-emerald-500" />
+                  <span>Battery ({diagnostics.batteryPercent ?? "--"}%)</span>
+                  {diagnostics.batteryPercent !== null && diagnostics.batteryPercent >= 20 ? (
+                    <CheckCircle role="img" aria-label="OK" className="h-3 w-3 text-emerald-500" />
                   ) : (
-                    <XCircle className="h-3 w-3 text-destructive" />
+                    <XCircle role="img" aria-label="Fault" className="h-3 w-3 text-destructive" />
                   )}
                 </div>
-                <div className="flex items-center justify-between">
-                  <span>Telemetry ({diagnostics.telemetryLink}%)</span>
-                  {diagnostics.telemetryLink >= 50 ? (
-                    <CheckCircle className="h-3 w-3 text-emerald-500" />
-                  ) : (
-                    <XCircle className="h-3 w-3 text-destructive" />
-                  )}
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>Battery ({diagnostics.batteryPercent}%)</span>
-                  {diagnostics.batteryPercent >= 20 ? (
-                    <CheckCircle className="h-3 w-3 text-emerald-500" />
-                  ) : (
-                    <XCircle className="h-3 w-3 text-destructive" />
-                  )}
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>Lidar</span>
-                  {diagnostics.lidarConnected ? (
-                    <CheckCircle className="h-3 w-3 text-emerald-500" />
-                  ) : (
-                    <XCircle className="h-3 w-3 text-destructive" />
-                  )}
-                </div>
+                {diagnostics.lidarConnected !== null && (
+                  <div className="flex items-center justify-between">
+                    <span>Lidar</span>
+                    {diagnostics.lidarConnected ? (
+                      <CheckCircle role="img" aria-label="OK" className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <XCircle role="img" aria-label="Fault" className="h-3 w-3 text-destructive" />
+                    )}
+                  </div>
+                )}
               </div>
               
               {!systemStatus.ready && !manualOverride && (
@@ -846,9 +937,25 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
             </div>
           </PopoverContent>
         </Popover>
+        {/* Announces readiness changes; the text only changes when the state does. */}
+        <div role="status" aria-live="polite" className="sr-only" data-testid="status-system-announcer">
+          {isReady
+            ? `System ready${manualOverride ? " (manual override)" : ""}`
+            : `Check system${manualOverride ? " (manual override)" : `: ${systemStatus.issues.join(", ")}`}`}
+        </div>
         
-        <Badge variant="outline" className="bg-primary/10 text-primary border-primary/20 px-2 font-mono text-[10px] sm:text-xs">
-          <span className="hidden sm:inline">MODE:</span>STAB
+        <div role="alert" aria-live="assertive" className="sr-only" data-testid="status-critical-announcer">
+          {criticalAnnouncement}
+        </div>
+        {/* The vehicle's reported flight mode; "--" until known or while telemetry is lost. */}
+        <Badge
+          variant="outline"
+          className="bg-primary/10 text-primary border-primary/20 px-2 font-mono text-[10px] sm:text-xs"
+          aria-label={`Flight mode: ${telemetryFresh && diagnostics.flightMode ? diagnostics.flightMode : "unknown"}`}
+          data-testid="badge-flight-mode"
+        >
+          <span className="hidden lg:inline" aria-hidden="true">MODE:</span>
+          <span aria-hidden="true">{telemetryFresh && diagnostics.flightMode ? diagnostics.flightMode : "--"}</span>
         </Badge>
 
       </div>
@@ -857,38 +964,49 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
       <div className="flex items-center gap-1 sm:gap-2 lg:gap-4 shrink-0">
         {/* Telemetry Status Bar - Always visible with compact display on small screens */}
         <div className="flex items-center gap-1 sm:gap-2 text-[10px] sm:text-xs font-mono text-muted-foreground">
-          <div className="flex items-center gap-0.5" title="GPS Satellites">
-            <Satellite className="h-3 w-3 text-primary" />
-            <span className="text-foreground">{diagnostics.gpsCount}</span>
+          {/* UX-2: each readout has a spoken label; unknown values say "not reported" instead of "dash dash percent". */}
+          <div className="flex items-center gap-0.5" title="GPS Satellites" role="img" aria-label={`GPS satellites: ${diagnostics.gpsCount ?? "not reported"}`}>
+            <Satellite className="h-3 w-3 text-primary" aria-hidden="true" />
+            <span className="text-foreground" aria-hidden="true">{diagnostics.gpsCount ?? "--"}</span>
           </div>
-          <div className="flex items-center gap-0.5" title="RC Signal Strength">
-            <Signal className="h-3 w-3 text-emerald-500" />
-            <span className="text-foreground">{diagnostics.rcSignal}</span>
+          <div className="flex items-center gap-0.5" title="RC Signal Strength" role="img" aria-label={`RC signal: ${diagnostics.rcSignal ?? "not reported"}`}>
+            <Signal className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+            <span className="text-foreground" aria-hidden="true">{diagnostics.rcSignal ?? "--"}</span>
           </div>
-          <div className="flex items-center gap-0.5 hidden sm:flex" title="Telemetry Link Quality">
-            <Wifi className="h-3 w-3 text-emerald-500" />
-            <span className="text-foreground">{diagnostics.telemetryLink}</span>
+          <div className="flex items-center gap-0.5 hidden md:flex" title="Telemetry Link Quality" role="img" aria-label={`Telemetry: ${telemetryFresh ? "live" : diagnostics.lastTelemetryAt > 0 ? "lost" : "not received"}`}>
+            <Wifi className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+            <span className="text-foreground" aria-hidden="true" data-testid="text-telemetry-link">{telemetryFresh ? "LIVE" : diagnostics.lastTelemetryAt > 0 ? "LOST" : "--"}</span>
           </div>
-          <div className="flex items-center gap-0.5" title="Drone Battery">
-            <Battery className="h-3 w-3 text-emerald-500" />
-            <span className="text-foreground">{diagnostics.batteryPercent}%</span>
+          <div className="flex items-center gap-0.5" title="Drone Battery" role="img" aria-label={`Drone battery: ${diagnostics.batteryPercent != null ? `${diagnostics.batteryPercent} percent` : "not reported"}`}>
+            <Battery className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+            <span className="text-foreground" aria-hidden="true" data-testid="text-topbar-battery">{diagnostics.batteryPercent != null ? `${diagnostics.batteryPercent}%` : "--"}</span>
           </div>
         </div>
 
         <div className="h-6 w-px bg-border hidden sm:block" />
 
-        {/* Emergency Button - Moved to right section */}
-        <Button 
-          variant="destructive" 
-          size="sm" 
-          className="gap-1 font-bold animate-pulse hover:animate-none px-2 h-7 text-[10px] sm:text-xs shrink-0"
-          onClick={handleEmergencyLand}
-          disabled={emergencyBusy}
-          data-testid="button-emergency-land"
+        {/* Emergency Button - Moved to right section. The title sits on a wrapper
+            because a disabled button gets no hover (pointer-events: none). */}
+        <span
+          className="shrink-0"
+          title={canFlightControl ? "SOS: emergency LAND on the selected drone" : "SOS emergency LAND needs the flight control permission"}
         >
-          <ChevronDown className="h-3 w-3" />
-          <span className="hidden sm:inline">SOS</span>
-        </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            className={cn(
+              "gap-1 font-bold px-2 h-7 text-[10px] sm:text-xs shrink-0",
+              canFlightControl && "animate-pulse hover:animate-none",
+            )}
+            onClick={handleEmergencyLand}
+            disabled={emergencyBusy || !canFlightControl}
+            aria-label={canFlightControl ? "SOS: emergency land" : "SOS: emergency land (needs flight control permission)"}
+            data-testid="button-emergency-land"
+          >
+            <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            <span className="hidden sm:inline">SOS</span>
+          </Button>
+        </span>
 
         <div className="h-6 w-px bg-border hidden sm:block" />
 
@@ -945,17 +1063,17 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                           
                           {editingId === msg.id ? (
                             <div className="flex gap-1 w-full">
-                              <Input
+                              <Input aria-label="Edit message"
                                 value={editContent}
                                 onChange={(e) => setEditContent(e.target.value)}
                                 className="h-7 text-xs flex-1"
                                 onKeyDown={(e) => e.key === 'Enter' && editMessage(msg.id)}
                                 data-testid={`input-edit-message-${msg.id}`}
                               />
-                              <Button size="icon" className="h-7 w-7" onClick={() => editMessage(msg.id)}>
+                              <Button aria-label="Save message" size="icon" className="h-7 w-7" onClick={() => editMessage(msg.id)}>
                                 <Check className="h-3 w-3" />
                               </Button>
-                              <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setEditingId(null)}>
+                              <Button aria-label="Cancel editing" size="icon" variant="ghost" className="h-7 w-7" onClick={() => setEditingId(null)}>
                                 <X className="h-3 w-3" />
                               </Button>
                             </div>
@@ -966,7 +1084,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                               <p className="break-words">{msg.content}</p>
                               {isOwn && (
                                 <div className="absolute -top-1 -right-1 hidden group-hover:flex gap-0.5 bg-background rounded border shadow-sm">
-                                  <Button 
+                                  <Button aria-label="Edit message" 
                                     size="icon" 
                                     variant="ghost" 
                                     className="h-5 w-5"
@@ -975,7 +1093,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                                   >
                                     <Edit2 className="h-2.5 w-2.5" />
                                   </Button>
-                                  <Button 
+                                  <Button aria-label="Delete message" 
                                     size="icon" 
                                     variant="ghost" 
                                     className="h-5 w-5 text-destructive hover:text-destructive"
@@ -999,7 +1117,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                 {session.isLoggedIn ? (
                   <div className="flex-1 flex gap-2 relative">
                     <div className="flex-1 relative">
-                      <Input
+                      <Input aria-label="Type @ to DM someone"
                         ref={inputRef}
                         placeholder="Type @ to DM someone..."
                         value={newMessage}
@@ -1011,7 +1129,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                       {showMentions && filteredMentionOptions.length > 0 && (
                         <div className="absolute bottom-full left-0 w-full mb-1 bg-popover border border-border rounded-md shadow-lg z-50 max-h-40 overflow-y-auto" data-testid="mention-dropdown">
                           {filteredMentionOptions.map((option, idx) => (
-                            <div
+                            <div role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace}
                               key={option.id}
                               className={`px-3 py-2 text-xs cursor-pointer flex items-center justify-between gap-2 ${
                                 idx === mentionIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-muted'
@@ -1039,7 +1157,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                         <div className="absolute -top-6 left-0 right-0 flex items-center gap-1 flex-wrap">
                           <span className="text-[10px] text-muted-foreground">To:</span>
                           {selectedRecipients.map(r => (
-                            <Badge 
+                            <Badge role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace} 
                               key={r.id} 
                               variant="secondary" 
                               className="h-4 text-[10px] px-1 gap-0.5 cursor-pointer hover:bg-destructive/20"
@@ -1063,7 +1181,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
                         </div>
                       )}
                     </div>
-                    <Button size="sm" onClick={sendMessage} className="h-8 px-3" data-testid="button-send-message">
+                    <Button aria-label="Send message" size="sm" onClick={sendMessage} className="h-8 px-3" data-testid="button-send-message">
                       <Send className="h-3 w-3" />
                     </Button>
                   </div>
@@ -1110,7 +1228,7 @@ export function TopBar({ onSettingsClick }: TopBarProps) {
           <ListChecks className="h-4 w-4 sm:h-5 sm:w-5" />
         </Button>
 
-        <Button 
+        <Button aria-label="Settings" 
           variant="ghost" 
           size="icon"
           className="h-8 w-8 sm:h-9 sm:w-9"

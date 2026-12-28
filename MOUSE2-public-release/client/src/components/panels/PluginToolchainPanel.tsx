@@ -212,8 +212,8 @@ export function PluginToolchainPanel() {
           <div className="rounded border p-2 space-y-2">
             <Label className="text-xs">Create Starter Plugin</Label>
             <div className="grid grid-cols-2 gap-2">
-              <Input value={newPluginId} onChange={(e) => setNewPluginId(e.target.value)} className="h-8 text-xs font-mono" placeholder="my_plugin" />
-              <Input value={newPluginName} onChange={(e) => setNewPluginName(e.target.value)} className="h-8 text-xs" placeholder="My Plugin" />
+              <Input aria-label="Plugin ID" value={newPluginId} onChange={(e) => setNewPluginId(e.target.value)} className="h-8 text-xs font-mono" placeholder="my_plugin" />
+              <Input aria-label="Plugin name" value={newPluginName} onChange={(e) => setNewPluginName(e.target.value)} className="h-8 text-xs" placeholder="My Plugin" />
             </div>
             <Button size="sm" variant="secondary" onClick={createTemplate} disabled={busy}>
               Create Template
@@ -272,7 +272,7 @@ export function PluginToolchainPanel() {
               </Button>
             ))}
           </div>
-          <Input value={args} onChange={(e) => setArgs(e.target.value)} className="h-8 text-xs font-mono" placeholder="Optional args" />
+          <Input aria-label="Optional args" value={args} onChange={(e) => setArgs(e.target.value)} className="h-8 text-xs font-mono" placeholder="Optional args" />
           <Button onClick={runTool} disabled={busy || !selectedPlugin || !selectedToolId}>
             <Play className="h-4 w-4 mr-1" /> Run Tool
           </Button>

@@ -1,5 +1,7 @@
 #!/bin/bash
 set -u
+# Run from the project folder, wherever the script was started from.
+cd "$(dirname "$0")" || exit 1
 
 echo ""
 echo "==================================================="
@@ -26,8 +28,8 @@ fi
 
 # Check Node.js version
 NODE_VERSION=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
-if [ "$NODE_VERSION" -lt 18 ]; then
-    echo "WARNING: Node.js version is below v18. Some features may not work."
+if [ "$NODE_VERSION" -lt 20 ]; then
+    echo "WARNING: Node.js version is below v20. The build needs Node 20.19+ or 22.12+."
     echo "Current version: $(node -v)"
     echo ""
 fi

@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* dark: follows the app's theme class on <html>, not the OS setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --radius-sm: 2px;
   --radius-md: 4px;
@@ -74,13 +77,13 @@
     --secondary-foreground: 210 20% 90%;
 
     --muted: 220 15% 25%;
-    --muted-foreground: 215 15% 60%;
+    --muted-foreground: 215 15% 68%; /* 4.7:1 on --muted, 7:1 on --card (WCAG 1.4.3) */
 
     --accent: 35 90% 50%; /* Amber for warnings/highlights */
     --accent-foreground: 220 15% 10%;
 
-    --destructive: 0 85% 60%; /* Red */
-    --destructive-foreground: 210 20% 98%;
+    --destructive: 0 85% 63%; /* Red; 4.7:1 as text on --card */
+    --destructive-foreground: 220 15% 10%; /* dark text on red, 5:1 (white was 3.6:1) */
 
     --border: 220 15% 25%;
     --input: 220 15% 20%;
@@ -115,24 +118,24 @@
     --popover: 0 0% 100%;
     --popover-foreground: 220 15% 15%;
 
-    --primary: 190 90% 40%;
+    --primary: 190 90% 26%; /* 5.9:1 on --background, 5.1:1 on a primary/10 tint; white on it 6:1 */
     --primary-foreground: 0 0% 100%;
 
     --secondary: 210 20% 94%;
     --secondary-foreground: 220 15% 20%;
 
     --muted: 210 20% 92%;
-    --muted-foreground: 215 15% 45%;
+    --muted-foreground: 215 15% 40%; /* 5:1 on --muted */
 
     --accent: 35 90% 50%;
     --accent-foreground: 220 15% 10%;
 
-    --destructive: 0 85% 55%;
+    --destructive: 0 85% 45%; /* 5.1:1 */
     --destructive-foreground: 0 0% 100%;
 
     --border: 210 20% 85%;
     --input: 210 20% 90%;
-    --ring: 190 90% 40%;
+    --ring: 190 90% 26%;
 
     --chart-1: 190 90% 40%;
     --chart-2: 35 90% 50%;
@@ -142,12 +145,12 @@
 
     --sidebar: 210 20% 96%;
     --sidebar-foreground: 220 15% 15%;
-    --sidebar-primary: 190 90% 40%;
+    --sidebar-primary: 190 90% 26%;
     --sidebar-primary-foreground: 0 0% 100%;
     --sidebar-accent: 210 20% 92%;
     --sidebar-accent-foreground: 220 15% 15%;
     --sidebar-border: 210 20% 85%;
-    --sidebar-ring: 190 90% 40%;
+    --sidebar-ring: 190 90% 26%;
   }
 }
 
@@ -182,4 +185,126 @@
     linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
   background-size: 40px 40px;
+}
+
+/*
+ * Video and map overlays are dark (bg-black/…, bg-slate-800+) in both themes.
+ * Inside them, theme-token text (muted-foreground, secondary buttons, …) uses
+ * the dark theme's values so it stays readable when the app theme is light.
+ */
+@layer base {
+  .light :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) {
+    --foreground: 210 20% 90%;
+    --card: 220 15% 13%;
+    --card-foreground: 210 20% 90%;
+    --popover: 220 15% 13%;
+    --popover-foreground: 210 20% 90%;
+    --primary: 190 90% 50%;
+    --primary-foreground: 220 15% 10%;
+    --secondary: 220 15% 20%;
+    --secondary-foreground: 210 20% 90%;
+    --muted: 220 15% 25%;
+    --muted-foreground: 215 15% 68%;
+    --accent: 35 90% 50%;
+    --accent-foreground: 220 15% 10%;
+    --border: 220 15% 25%;
+    --input: 220 15% 20%;
+    --ring: 190 90% 50%;
+  }
+}
+
+/*
+ * Sonner's light rich colours fall under 4.5:1 (success 4.3, warning 3.1).
+ * Unlayered and one step more specific than Sonner's own rule, which it
+ * injects unlayered at runtime.
+ */
+html [data-sonner-toaster][data-sonner-theme="light"] {
+  --success-text: hsl(140, 100%, 24%);
+  --info-text: hsl(210, 92%, 40%);
+  --warning-text: hsl(31, 92%, 32%);
+  --error-text: hsl(360, 100%, 40%);
+}
+
+/*
+ * Focus visible (WCAG 2.4.7): cards, rows and tooltip triggers made keyboard
+ * operable with tabIndex have no focus style of their own.
+ */
+@layer base {
+  [tabindex="0"]:not(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+}
+
+/*
+ * Contrast (WCAG 1.4.3 / 1.4.11): hard-coded Tailwind status colours are tuned
+ * for one theme. Each theme swaps the shades that fall under 4.5:1 on its
+ * surfaces for ones that pass. Text (and icon) colour only, so solid fills keep
+ * their colour. Text on its own surface is left alone: video/map overlays
+ * (bg-black, bg-slate-800+) in the light theme, and light badges and Leaflet
+ * popups in the dark theme.
+ * Checked by tests/critical/contrast.test.ts.
+ */
+@layer utilities {
+  .light :is(.text-emerald-300, .text-emerald-400, .text-emerald-500, .text-emerald-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-emerald-800); }
+  .light :is(.text-teal-300, .text-teal-400, .text-teal-500, .text-teal-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-teal-800); }
+  .light :is(.text-cyan-300, .text-cyan-400, .text-cyan-500, .text-cyan-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-cyan-800); }
+  .light :is(.text-sky-300, .text-sky-400, .text-sky-500, .text-sky-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-sky-800); }
+  .light :is(.text-green-300, .text-green-400, .text-green-500, .text-green-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-green-800); }
+  .light :is(.text-lime-300, .text-lime-400, .text-lime-500, .text-lime-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-lime-800); }
+  .light :is(.text-amber-300, .text-amber-400, .text-amber-500, .text-amber-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-amber-800); }
+  .light :is(.text-yellow-300, .text-yellow-400, .text-yellow-500, .text-yellow-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-yellow-800); }
+  .light :is(.text-orange-300, .text-orange-400, .text-orange-500, .text-orange-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-orange-800); }
+  .light :is(.text-red-300, .text-red-400, .text-red-500, .text-red-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-red-700); }
+  .light :is(.text-rose-300, .text-rose-400, .text-rose-500, .text-rose-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-rose-700); }
+  .light :is(.text-pink-300, .text-pink-400, .text-pink-500, .text-pink-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-pink-700); }
+  .light :is(.text-fuchsia-300, .text-fuchsia-400, .text-fuchsia-500, .text-fuchsia-600):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-fuchsia-700); }
+  .light :is(.text-blue-300, .text-blue-400, .text-blue-500):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-blue-700); }
+  .light :is(.text-indigo-300, .text-indigo-400, .text-indigo-500):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-indigo-700); }
+  .light :is(.text-violet-300, .text-violet-400, .text-violet-500):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-violet-700); }
+  .light :is(.text-purple-300, .text-purple-400, .text-purple-500):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-purple-700); }
+  .light :is(.text-gray-300, .text-gray-400, .text-gray-500):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-gray-600); }
+  .light :is(.text-slate-300, .text-slate-400):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-slate-600); }
+  .light :is(.text-zinc-300, .text-zinc-400):not(:is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]), :is([class*="bg-black"], [class*="bg-slate-8"], [class*="bg-slate-9"]) *) { color: var(--color-zinc-600); }
+  .dark :is(.text-red-500, .text-red-600):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-red-400); }
+  .dark :is(.text-blue-500, .text-blue-600):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-blue-400); }
+  .dark :is(.text-violet-500, .text-violet-600):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-violet-400); }
+  .dark :is(.text-purple-500, .text-purple-600):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-purple-400); }
+  .dark :is(.text-gray-500, .text-gray-600, .text-gray-700):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-gray-400); }
+  .dark :is(.text-emerald-700):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-emerald-400); }
+  .dark :is(.text-amber-700):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-amber-400); }
+  .dark :is(.text-sky-600):not(:is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup), :is([class~="bg-white"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-red-100"], [class~="bg-amber-100"], [class~="bg-emerald-100"], [class~="bg-blue-100"], .leaflet-popup) *) { color: var(--color-sky-400); }
+}
+
+/*
+ * Keyboard use of the maps (MapKeyboardAccess): a visible focus outline, and a
+ * crosshair at the centre while the map has keyboard focus, where Enter
+ * places a point. Unlayered so leaflet.css cannot override it.
+ */
+.leaflet-container:focus-visible {
+  outline: 3px solid hsl(var(--ring));
+  outline-offset: -3px;
+}
+.map-kbd-crosshair {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  z-index: 450;
+  pointer-events: none;
+  background:
+    linear-gradient(hsl(var(--ring)), hsl(var(--ring))) center / 2px 100% no-repeat,
+    linear-gradient(hsl(var(--ring)), hsl(var(--ring))) center / 100% 2px no-repeat;
+  filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000);
+}
+.leaflet-container:focus-visible > .map-kbd-crosshair {
+  display: block;
+}
+
+/* UX-2: dark map style = keyless OpenStreetMap tiles, darkened (see lib/mapTiles.ts). */
+.map-tiles-dark {
+  filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.6);
 }

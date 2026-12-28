@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { AlertTriangle, Crosshair, RotateCcw, Save, X } from "lucide-react";
@@ -178,7 +177,7 @@ export function GamepadMappingDialog({ open, onClose }: GamepadMappingDialogProp
           {capturing && (
             <Badge variant="destructive" className="gap-1">
               <span className="animate-pulse">●</span> Press a {GAMEPAD_ACTIONS.find((a) => a.id === capturing)?.group === "axis" ? "stick / trigger" : "button"} on your controller…
-              <button onClick={() => { setCapturing(null); captureBaselineRef.current = null; }} className="ml-2">
+              <button aria-label="Cancel capture" onClick={() => { setCapturing(null); captureBaselineRef.current = null; }} className="ml-2">
                 <X className="h-3 w-3" />
               </button>
             </Badge>

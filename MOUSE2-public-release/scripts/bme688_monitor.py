@@ -14,18 +14,25 @@ import glob
 from datetime import datetime
 from collections import deque
 
-# When running as root (via sudo), add user's site-packages to path
-# This allows finding Adafruit libraries installed by the regular user
-if os.geteuid() == 0:
-    # Find all user site-packages directories
-    user_site_patterns = [
-        '/home/*/.local/lib/python3.*/site-packages',
-        '/home/*/.local/lib/python3/dist-packages',
-    ]
-    for pattern in user_site_patterns:
-        for path in glob.glob(pattern):
-            if path not in sys.path:
-                sys.path.insert(0, path)
+# Run with sudo, also look for the Adafruit libraries in the site-packages of
+# the user who ran sudo. Only that user's, and after the system's own: adding
+# every account's folder first would let any local user plant a module that
+# then runs as root.
+_sudo_user = os.environ.get('SUDO_USER', '')
+if hasattr(os, 'geteuid') and os.geteuid() == 0 and _sudo_user and _sudo_user != 'root':
+    import pwd
+    try:
+        _home = pwd.getpwnam(_sudo_user).pw_dir
+    except KeyError:
+        _home = ''
+    if _home:
+        for pattern in (
+            f'{_home}/.local/lib/python3.*/site-packages',
+            f'{_home}/.local/lib/python3/dist-packages',
+        ):
+            for path in sorted(glob.glob(pattern)):
+                if path not in sys.path:
+                    sys.path.append(path)
 
 try:
     import numpy as np
@@ -154,11 +161,31 @@ def classify_gases(gas_ohms, temp_c, humidity):
     
     return estimates
 
-def assess_health_risk(gas_est):
+ESTIMATE_NOTE = (
+    "Gas values are uncalibrated estimates derived from a single BME688 heater-resistance "
+    "reading relative to a startup baseline. The sensor does not measure CO, CO2 or H2 "
+    "selectively. Use a calibrated gas detector for safety decisions."
+)
+
+
+def baseline_ready():
+    return len(gas_baseline) >= BASELINE_SAMPLES
+
+
+def assess_health_risk(gas_est, ready=None):
     """
-    Assess health risk based on detected gas levels
+    Assess an INDICATIVE air-quality level from the estimated gas values.
     Returns: (risk_level, risk_description)
+
+    RI-S11: the per-gas ppm values are rough guesses from one resistance reading,
+    so this never reports CRITICAL / "EVACUATE", and reports UNKNOWN until the
+    gas baseline has been established (a one-shot read never has one).
     """
+    if ready is None:
+        ready = baseline_ready()
+    if not ready:
+        return ("UNKNOWN", f"Gas baseline not established yet ({len(gas_baseline)}/{BASELINE_SAMPLES} samples); "
+                           "use streaming mode for gas estimates")
     risks = []
     
     # VOC thresholds
@@ -167,13 +194,11 @@ def assess_health_risk(gas_est):
     elif gas_est['voc_ppm'] > 2.0:
         risks.append("MODERATE VOC")
     
-    # CO thresholds - VERY DANGEROUS
-    if gas_est['co_ppm'] > 50:
-        return ("CRITICAL", "DANGEROUS CO LEVELS - EVACUATE!")
-    elif gas_est['co_ppm'] > 9:
-        return ("HIGH", "Elevated CO detected - Ventilate immediately")
+    # "CO" here is the reducing-gas response, not a CO measurement.
+    if gas_est['co_ppm'] > 9:
+        return ("HIGH", "Strong reducing-gas response (possible CO, H2 or solvents) - verify with a calibrated CO detector")
     elif gas_est['co_ppm'] > 3:
-        risks.append("Low CO detected")
+        risks.append("Reducing-gas response")
     
     # CO2 thresholds
     if gas_est['co2_ppm'] > 2000:
@@ -190,11 +215,11 @@ def assess_health_risk(gas_est):
         risks.append("Strong odors")
     
     if len(risks) >= 3 or any("HIGH" in r for r in risks):
-        return ("HIGH", " | ".join(risks))
+        return ("HIGH", " | ".join(risks) + " (indicative)")
     elif len(risks) > 0:
-        return ("MODERATE", " | ".join(risks))
+        return ("MODERATE", " | ".join(risks) + " (indicative)")
     else:
-        return ("GOOD", "Air quality good")
+        return ("GOOD", "No unusual gas response (indicative)")
 
 def read_sensor():
     """Read current sensor data and return as dict"""
@@ -230,7 +255,11 @@ def read_sensor():
             "coPpm": round(gas_est['co_ppm'], 3),
             "ethanolPpm": round(gas_est['ethanol_ppm'], 3),
             "healthRisk": risk_level,
-            "healthRiskDesc": risk_desc
+            "healthRiskDesc": risk_desc,
+            "baselineReady": baseline_ready(),
+            "baselineSamplesCollected": len(gas_baseline),
+            "gasEstimatesCalibrated": False,
+            "estimateNote": ESTIMATE_NOTE,
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -268,8 +297,11 @@ def generate_simulated_data():
         "h2Ppm": 0,
         "coPpm": 0,
         "ethanolPpm": 0,
-        "healthRisk": "GOOD",
-        "healthRiskDesc": "Air quality good (simulated)"
+        "healthRisk": "SIMULATED",
+        "healthRiskDesc": "Simulated data - not a real sensor reading",
+        "baselineReady": False,
+        "gasEstimatesCalibrated": False,
+        "estimateNote": ESTIMATE_NOTE,
     }
 
 def main():

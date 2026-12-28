@@ -31,7 +31,7 @@ export function FcConnectionBadge({
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Badge
+          <Badge tabIndex={0}
             variant={isConfigured ? "outline" : "secondary"}
             className={`gap-1 font-mono text-[10px] cursor-help ${className}`}
             data-testid="badge-fc-connection"

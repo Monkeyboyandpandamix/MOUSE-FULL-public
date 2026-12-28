@@ -13,22 +13,11 @@ import { clearStoredSelectedDrone, clearStoredSession } from "@/lib/clientState"
 import { migrateLegacyLocalStorageKeys } from "@/hooks/useAppConfig";
 import { installLocalStorageMirror, installAppConfigBridge } from "@/lib/centralConfig";
 import { GlobalAudioReceiver } from "@/components/audio/GlobalAudioReceiver";
+import { isIgnorableError } from "@/components/layout/PanelErrorBoundary";
 
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
-}
-
-const IGNORABLE_ERRORS = [
-  "_leaflet_pos",
-  "_leaflet_id",
-  "Map container",
-  "ResizeObserver loop",
-];
-
-function isIgnorableError(error: Error | string): boolean {
-  const msg = typeof error === "string" ? error : error?.message || "";
-  return IGNORABLE_ERRORS.some((pattern) => msg.includes(pattern));
 }
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {

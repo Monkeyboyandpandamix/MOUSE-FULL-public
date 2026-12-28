@@ -4,7 +4,25 @@ import { dispatchBackendCommand } from "@/lib/commandService";
 interface TelemetryEvent {
   batteryPercent?: number;
   gpsStatus?: string;
+  /** MAVLink GPS_FIX_TYPE from a real vehicle (0-1 none, 2 2D, 3 3D, 4+ DGPS/RTK). */
+  gpsFixType?: number | string;
   source?: string;
+}
+
+/**
+ * Whether this telemetry says the vehicle has a GPS fix good enough to fly home,
+ * or undefined when it says nothing about GPS (keep the last answer).
+ * COV7-FS-GPS: real-vehicle telemetry carries a numeric `gpsFixType` and no
+ * `gpsStatus`, so only reading `gpsStatus` made every battery failsafe a LAND.
+ * A numeric fix needs to be 3D or better: RTL needs a position and an altitude.
+ */
+export function gpsFixUsable(d: TelemetryEvent): boolean | undefined {
+  if (typeof d.gpsStatus === "string" && d.gpsStatus) {
+    return d.gpsStatus === "3d_fix" || d.gpsStatus === "2d_fix";
+  }
+  const fix = typeof d.gpsFixType === "string" ? Number(d.gpsFixType) : d.gpsFixType;
+  if (typeof fix === "number" && Number.isFinite(fix)) return fix >= 3;
+  return undefined;
 }
 
 interface LandingZoneEvent {
@@ -60,7 +78,8 @@ export function EmergencyProtocolController() {
       if (typeof d.batteryPercent === "number") {
         batteryRef.current = Math.max(0, Math.min(100, d.batteryPercent));
       }
-      gpsOkRef.current = d.gpsStatus === "3d_fix" || d.gpsStatus === "2d_fix";
+      const gps = gpsFixUsable(d);
+      if (gps !== undefined) gpsOkRef.current = gps;
     };
 
     const onLandingZone = (e: CustomEvent<LandingZoneEvent>) => {
@@ -68,10 +87,22 @@ export function EmergencyProtocolController() {
       landingZoneRef.current = e.detail;
     };
 
+    // A newly selected drone starts from "nothing known": the last drone's armed
+    // state, battery and fix must not trigger a failsafe on this one.
+    const onDroneSelected = () => {
+      armedRef.current = false;
+      batteryRef.current = 100;
+      gpsOkRef.current = false;
+      telemetryTsRef.current = 0;
+      landingZoneRef.current = { safe: false, clearScore: 0, blockedBy: [], roadRisk: "unknown" };
+    };
+
+    window.addEventListener("drone-selected", onDroneSelected);
     window.addEventListener("arm-state-changed" as any, onArm);
     window.addEventListener("telemetry-update" as any, onTelemetry);
     window.addEventListener("landing-zone-update" as any, onLandingZone);
     return () => {
+      window.removeEventListener("drone-selected", onDroneSelected);
       window.removeEventListener("arm-state-changed" as any, onArm);
       window.removeEventListener("telemetry-update" as any, onTelemetry);
       window.removeEventListener("landing-zone-update" as any, onLandingZone);

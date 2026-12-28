@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from typing import Dict, Tuple
@@ -53,11 +54,59 @@ def connect_mav(mavutil, conn: str, timeout: float):
     if not conn_str:
         raise RuntimeError("Connection string required")
 
-    mav = mavutil.mavlink_connection(conn_str, autoreconnect=False)
+    from mavlink_common import no_heartbeat_message, open_mavlink
+    mav = open_mavlink(mavutil, conn_str)
     hb = mav.wait_heartbeat(timeout=timeout)
     if hb is None:
-        raise RuntimeError("No heartbeat received")
+        raise RuntimeError(no_heartbeat_message())
+    mav.mouse_autopilot = int(getattr(hb, "autopilot", 0) or 0)
     return mav
+
+
+def is_px4(mav) -> bool:
+    from mavlink_common import MAV_AUTOPILOT_PX4
+    return getattr(mav, "mouse_autopilot", None) == MAV_AUTOPILOT_PX4
+
+
+def param_name(msg) -> str:
+    pid = msg.param_id
+    return pid.decode('utf-8', errors='ignore').rstrip('\x00') if isinstance(pid, (bytes, bytearray)) else str(pid).rstrip('\x00')
+
+
+def param_value(mav, msg) -> float:
+    """PARAM_VALUE.param_value as a number. PX4 sends integer parameters
+    byte-wise (an INT32 of 10 arrives as the float 1.4e-44); ArduPilot casts."""
+    if is_px4(mav):
+        from mavlink_common import px4_decode_param
+        return px4_decode_param(msg.param_value, getattr(msg, "param_type", None))
+    return msg.param_value
+
+
+def decode_value(mav, value, param_type):
+    """A PARAM_VALUE number for this vehicle (byte-wise integers on PX4)."""
+    if is_px4(mav):
+        from mavlink_common import px4_decode_param
+        return float(px4_decode_param(value, param_type))
+    return float(value)
+
+
+def encode_value(mav, value, param_type):
+    """The float to put in PARAM_SET.param_value (byte-wise integers on PX4)."""
+    if is_px4(mav) and param_type is not None and 1 <= int(param_type) <= 6:
+        from mavlink_common import px4_encode_param
+        return px4_encode_param(value, 6)  # MAV_PARAM_TYPE_INT32
+    return float(value)
+
+
+def read_param(mav, pname: str, timeout: float):
+    """The PARAM_VALUE message for one parameter, or None."""
+    mav.mav.param_request_read_send(mav.target_system, mav.target_component, pname.encode('utf-8'), -1)
+    started = time.time()
+    while time.time() - started < timeout:
+        msg = mav.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.7)
+        if msg is not None and param_name(msg).upper() == pname:
+            return msg
+    return None
 
 
 def cmd_list(args):
@@ -75,8 +124,7 @@ def cmd_list(args):
             msg = mav.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.8)
             now = time.time()
             if msg is not None:
-                name = msg.param_id.decode('utf-8', errors='ignore').rstrip('\x00') if isinstance(msg.param_id, (bytes, bytearray)) else str(msg.param_id).rstrip('\x00')
-                params[name] = msg.param_value
+                params[param_name(msg)] = param_value(mav, msg)
                 expected_count = int(msg.param_count)
                 last_rx = now
 
@@ -105,21 +153,10 @@ def cmd_get(args):
     try:
         mav = connect_mav(mavutil, args.connection, args.timeout)
         pname = args.name.strip().upper()
-        mav.mav.param_request_read_send(
-            mav.target_system,
-            mav.target_component,
-            pname.encode('utf-8'),
-            -1,
-        )
-        started = time.time()
-        while time.time() - started < args.timeout:
-            msg = mav.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.7)
-            if msg is None:
-                continue
-            name = msg.param_id.decode('utf-8', errors='ignore').rstrip('\x00') if isinstance(msg.param_id, (bytes, bytearray)) else str(msg.param_id).rstrip('\x00')
-            if name.upper() == pname:
-                print(json.dumps({"success": True, "name": name, "value": msg.param_value, "type": int(msg.param_type)}))
-                return
+        msg = read_param(mav, pname, args.timeout)
+        if msg is not None:
+            print(json.dumps({"success": True, "name": param_name(msg), "value": param_value(mav, msg), "type": int(msg.param_type)}))
+            return
         print(json.dumps({"success": False, "error": f"Parameter not found or timed out: {pname}"}))
         sys.exit(1)
     except Exception as e:
@@ -135,11 +172,24 @@ def cmd_set(args):
         value = float(args.value)
 
         ptype = int(args.param_type) if args.param_type is not None else mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+        wire_value = value
+        if is_px4(mav):
+            # PX4 refuses a write whose type differs from the parameter's
+            # (mavlink_parameters.cpp: "param types mismatch") and takes
+            # integers byte-wise: read the parameter's type, encode to match.
+            from mavlink_common import px4_encode_param
+            current = read_param(mav, pname, min(args.timeout, 4.0))
+            if current is None:
+                print(json.dumps({"success": False, "error": f"Parameter not found or timed out: {pname}"}))
+                sys.exit(1)
+            is_int = 1 <= int(current.param_type) <= 6
+            ptype = mavutil.mavlink.MAV_PARAM_TYPE_INT32 if is_int else mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+            wire_value = px4_encode_param(value, ptype)
         mav.mav.param_set_send(
             mav.target_system,
             mav.target_component,
             pname.encode('utf-8'),
-            value,
+            wire_value,
             ptype,
         )
 
@@ -148,9 +198,9 @@ def cmd_set(args):
             msg = mav.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.7)
             if msg is None:
                 continue
-            name = msg.param_id.decode('utf-8', errors='ignore').rstrip('\x00') if isinstance(msg.param_id, (bytes, bytearray)) else str(msg.param_id).rstrip('\x00')
+            name = param_name(msg)
             if name.upper() == pname:
-                print(json.dumps({"success": True, "name": name, "value": msg.param_value, "type": int(msg.param_type)}))
+                print(json.dumps({"success": True, "name": name, "value": param_value(mav, msg), "type": int(msg.param_type)}))
                 return
 
         print(json.dumps({"success": False, "error": f"Timed out waiting for ack on {pname}"}))
@@ -183,9 +233,12 @@ def cmd_import(args):
             value = to_number(item.get("value"))
             if not name:
                 continue
-            rc = os.system(
-                f"{sys.executable} {__file__} set --connection {args.connection!s} --name {name!s} --value {float(value)!s} --timeout {args.timeout!s} >/tmp/mav_set_out.json 2>/tmp/mav_set_err.log"
-            )
+            # An argument list, not a shell line: names come from the imported file.
+            rc = subprocess.run(
+                [sys.executable, __file__, "set", "--connection", str(args.connection), "--name", name,
+                 "--value", str(float(value)), "--timeout", str(args.timeout)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ).returncode
             if rc == 0:
                 applied.append({"name": name, "value": value})
             else:

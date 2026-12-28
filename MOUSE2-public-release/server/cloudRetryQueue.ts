@@ -7,8 +7,9 @@
 import path from "path";
 import { existsSync, mkdirSync } from "fs";
 import { readFile, writeFile } from "fs/promises";
+import { resolveDataDir } from "./dataDir";
 
-const DATA_DIR = process.env.DATA_DIR || "./data";
+const DATA_DIR = resolveDataDir();
 const QUEUE_FILE = path.join(DATA_DIR, "cloud_pending_queue.json");
 const FLUSH_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const MAX_QUEUE_SIZE = 10000;

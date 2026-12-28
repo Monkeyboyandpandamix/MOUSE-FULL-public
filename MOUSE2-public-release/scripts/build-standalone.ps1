@@ -28,7 +28,7 @@ try {
     Write-Host "[OK] Node.js version: $NodeVersion"
 } catch {
     Write-Host "ERROR: Node.js is not installed!"
-    Write-Host "Please install Node.js v18+ from https://nodejs.org/"
+    Write-Host "Please install Node.js 20.19+ (or 22.12+) from https://nodejs.org/"
     exit 1
 }
 
@@ -63,6 +63,18 @@ Write-Host ""
 Write-Host "Step 3: Copying files to standalone package..."
 Copy-Item -Path "dist\*" -Destination "$OutputDir\$DistName\" -Recurse -Force
 
+# Files the server reads at run time from its working folder: the Python
+# bridges, plugins, database migrations, bundled airspace data and the Python
+# dependency list. Without them the package starts but cannot fly anything.
+$Pkg = "$OutputDir\$DistName"
+New-Item -ItemType Directory -Force -Path "$Pkg\server\db", "$Pkg\client\public" | Out-Null
+Copy-Item -Path "scripts" -Destination "$Pkg\" -Recurse -Force
+Copy-Item -Path "plugins" -Destination "$Pkg\" -Recurse -Force
+Copy-Item -Path "server\db\migrations" -Destination "$Pkg\server\db\" -Recurse -Force
+Copy-Item -Path "client\public\airspace" -Destination "$Pkg\client\public\" -Recurse -Force
+Copy-Item -Path "requirements.txt" -Destination "$Pkg\" -Force
+Get-ChildItem -Path $Pkg -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+
 # Copy configuration files
 Copy-Item -Path ".env.example" -Destination "$OutputDir\$DistName\" -Force
 if (Test-Path "README.md") {
@@ -87,7 +99,7 @@ const prodPkg = {
   },
   dependencies: pkg.dependencies || {},
   optionalDependencies: pkg.optionalDependencies || {},
-  engines: { node: '>=18.0.0' }
+  engines: { node: '^20.19.0 || >=22.12.0' }
 };
 console.log(JSON.stringify(prodPkg, null, 2));
 '@
@@ -111,7 +123,7 @@ M.O.U.S.E. GROUND CONTROL STATION - INSTALLATION GUIDE
 
 SYSTEM REQUIREMENTS
 -------------------
-- Node.js v18 or higher (download from https://nodejs.org/)
+- Node.js 20.19+ or 22.12+ (download from https://nodejs.org/)
 - 2GB RAM minimum (4GB recommended)
 - 500MB disk space
 - Modern web browser (Chrome, Firefox, Edge, Safari)
@@ -121,13 +133,13 @@ QUICK START (WINDOWS)
 1. Install Node.js from https://nodejs.org/ (LTS version)
 2. Double-click start-windows.bat
 3. Browser opens automatically to http://localhost:5000
-4. Login with admin/admin123 (change password immediately!)
+4. Sign in with the admin account from data\bootstrap_credentials.txt
 
 DEFAULT LOGIN
 -------------
-Username: admin
-Password: admin123
-IMPORTANT: Change this password immediately after first login!
+On first start the server creates admin, operator and viewer accounts with
+random passwords and writes them to data\bootstrap_credentials.txt.
+Change them after the first sign-in, then delete the file.
 
 CONFIGURATION
 -------------
@@ -170,6 +182,6 @@ Write-Host "  1. Copy the zip to target machine"
 Write-Host "  2. Extract the archive"
 Write-Host "  3. Double-click start-windows.bat"
 Write-Host ""
-Write-Host "Node.js v18+ is required on the target machine."
+Write-Host "Node.js 20.19+ (or 22.12+) is required on the target machine."
 Write-Host "Download from: https://nodejs.org/"
 Write-Host ""

@@ -336,23 +336,23 @@ export function RtkNtripPanel() {
                   >
                     {profile.name} ({profile.host}/{profile.mountpoint})
                   </Button>
-                  <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => deleteProfile(profile.id)} disabled={busy}>
+                  <Button aria-label={`Delete profile ${profile.name}`} size="icon" variant="ghost" className="h-7 w-7" onClick={() => deleteProfile(profile.id)} disabled={busy}>
                     <Trash2 className="h-3 w-3 text-destructive" />
                   </Button>
                 </div>
               ))}
             </div>
           </div>
-          <Input value={profileName} onChange={(e) => setProfileName(e.target.value)} className="h-8 text-xs" placeholder="Profile name (e.g., Base Caster A)" />
+          <Input aria-label="Profile name" value={profileName} onChange={(e) => setProfileName(e.target.value)} className="h-8 text-xs" placeholder="Profile name (e.g., Base Caster A)" />
           <FcConnectionBadge />
           <div className="grid grid-cols-2 gap-2">
-            <Input value={host} onChange={(e) => setHost(e.target.value)} className="h-8 text-xs" placeholder="Caster host" />
-            <Input value={port} onChange={(e) => setPort(e.target.value)} className="h-8 text-xs" placeholder="2101" />
+            <Input aria-label="Caster host" value={host} onChange={(e) => setHost(e.target.value)} className="h-8 text-xs" placeholder="Caster host" />
+            <Input aria-label="Caster port" value={port} onChange={(e) => setPort(e.target.value)} className="h-8 text-xs" placeholder="2101" />
           </div>
-          <Input value={mountpoint} onChange={(e) => setMountpoint(e.target.value)} className="h-8 text-xs" placeholder="Mountpoint" />
+          <Input aria-label="Mountpoint" value={mountpoint} onChange={(e) => setMountpoint(e.target.value)} className="h-8 text-xs" placeholder="Mountpoint" />
           <div className="grid grid-cols-2 gap-2">
-            <Input value={username} onChange={(e) => setUsername(e.target.value)} className="h-8 text-xs" placeholder="Username" />
-            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="h-8 text-xs" placeholder="Password" />
+            <Input aria-label="Username" value={username} onChange={(e) => setUsername(e.target.value)} className="h-8 text-xs" placeholder="Username" />
+            <Input aria-label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="h-8 text-xs" placeholder="Password" />
           </div>
           <div className="flex gap-2">
             <Button size="sm" onClick={start} disabled={busy}>Start</Button>

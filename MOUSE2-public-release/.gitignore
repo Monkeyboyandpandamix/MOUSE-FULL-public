@@ -2,15 +2,28 @@ node_modules
 dist
 .env
 .env.*
+!.env.example
 firebase-debug.log
-.firebase/
-.firebaserc
 .DS_Store
 server/public
 vite.config.ts.*
 *.tar.gz
-data/*.json
-data/media_staging/
-data/dataflash/
-data/runtime_sessions.json
-data/cloud_runtime_config.json
+
+# Runtime data (AUD-SEC-001): accounts, sessions, signing keys, missions,
+# messages, media and settings are the installation's own, never the repo's.
+# The server creates every file it needs in DATA_DIR (default ./data).
+data/*
+!data/.gitkeep
+coverage/
+__pycache__/
+
+# Build output: desktop installers and standalone bundles
+electron-dist/
+standalone/
+
+# Cloud service-account keys and pasted credentials (SEC-SAKEY): never commit
+attached_assets/Pasted-*
+*service-account*.json
+*serviceAccount*.json
+# Firebase CLI deploy cache
+.firebase/

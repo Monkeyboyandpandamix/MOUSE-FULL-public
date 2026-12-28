@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from "react";
 import { dispatchBackendCommand } from "@/lib/commandService";
+import { gpsFixUsable, fcNavigationSource } from "@shared/gpsDenied";
 
 interface Pose {
   lat: number;
@@ -334,6 +335,15 @@ class CommsMonitor {
   }
 }
 
+/**
+ * Browser-side position estimate for GPS-denied flight (display only).
+ *
+ * The destination set from GpsDeniedNavPanel is an on-screen guidance target:
+ * the "ml-nav-guidance" events below carry `displayOnly: true` and are only read
+ * in the browser (the telemetry panel's opt-in simulator, automation triggers).
+ * Nothing here moves the vehicle except the comms-lost RTL, which is a real
+ * command and flies the vehicle to its own home.
+ */
 export function MLNavigationEngine() {
   const configRef = useRef<MLNavConfig>(DEFAULT_CONFIG);
   const poseRef = useRef<Pose>({ lat: 0, lng: 0, alt: 0, heading: 0, confidence: 0, source: "none", timestamp: 0 });
@@ -350,7 +360,6 @@ export function MLNavigationEngine() {
   const lastTickRef = useRef(Date.now());
   const tickCountRef = useRef(0);
   const autoRtlTriggeredRef = useRef(false);
-  const sceneIntervalRef = useRef(0);
   const lastSceneTimeRef = useRef(0);
 
   const loadConfig = useCallback(() => {
@@ -381,7 +390,10 @@ export function MLNavigationEngine() {
         ? { lat: d.latitude, lng: d.longitude } : null);
 
       const sats = d.gpsSatellites ?? 99;
-      const hasGps = !!gpsPos && sats >= configRef.current.minSatellites;
+      // GPS health from fix type + satellites (a position alone is the FC EKF output,
+      // present even when GPS is lost); a FC navigating on flow/VIO counts as a fix.
+      const gpsOk = gpsFixUsable(d, configRef.current.minSatellites);
+      const hasGps = !!gpsPos && (gpsOk !== false || fcNavigationSource(d, configRef.current.minSatellites) === "non_gps");
 
       if (hasGps && gpsPos) {
         commsMonRef.current.updateGps();
@@ -433,8 +445,14 @@ export function MLNavigationEngine() {
 
     const onNavCommand = (e: CustomEvent<{ command?: string; destination?: { lat: number; lng: number; alt: number } }>) => {
       const cmd = e.detail?.command;
-      if (cmd === "set_nav_destination" && e.detail?.destination) {
-        destinationRef.current = e.detail.destination;
+      const dest = e.detail?.destination;
+      if (
+        cmd === "set_nav_destination" &&
+        dest &&
+        Number.isFinite(dest.lat) && Number.isFinite(dest.lng) &&
+        Math.abs(dest.lat) <= 90 && Math.abs(dest.lng) <= 180
+      ) {
+        destinationRef.current = { lat: dest.lat, lng: dest.lng, alt: Number.isFinite(dest.alt) ? dest.alt : 0 };
       }
       if (cmd === "clear_nav_destination") {
         destinationRef.current = null;
@@ -601,10 +619,14 @@ export function MLNavigationEngine() {
           }));
         });
         window.dispatchEvent(new CustomEvent("ml-nav-guidance", {
-          detail: { command: "guided-waypoint", source: "ml_nav_comms_lost_rtl", target: homeRef.current },
+          detail: { command: "guided-waypoint", source: "ml_nav_comms_lost_rtl", target: homeRef.current, displayOnly: true },
         }));
         window.dispatchEvent(new CustomEvent("system-error", {
-          detail: { type: "warning", title: "Comms Lost - Auto RTL", message: "Communication lost. Navigating to home position using ML navigation." },
+          detail: {
+            type: "warning",
+            title: "Comms Lost - Auto RTL",
+            message: "No telemetry received. Requesting RTL: the flight controller returns to its own home position.",
+          },
         }));
       }
 
@@ -613,6 +635,7 @@ export function MLNavigationEngine() {
         const bearing = bearingTo(estimatedPose.lat, estimatedPose.lng, destinationRef.current.lat, destinationRef.current.lng);
 
         if (dist > 3) {
+          // On-screen guidance only: no server command flies the vehicle to a coordinate.
           window.dispatchEvent(new CustomEvent("ml-nav-guidance", {
             detail: {
               command: "guided-waypoint",
@@ -620,6 +643,7 @@ export function MLNavigationEngine() {
               target: destinationRef.current,
               bearing,
               distance: dist,
+              displayOnly: true,
             },
           }));
         } else {

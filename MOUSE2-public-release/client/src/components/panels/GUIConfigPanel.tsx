@@ -21,10 +21,11 @@ import {
   Palette,
   Lock
 } from "lucide-react";
-import { useState, useEffect, useCallback, memo } from "react";
+import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import { usePermissions } from "@/hooks/usePermissions";
 import { debouncedLocalStorageSet } from "@/lib/queryClient";
+import { readStoredObjectList } from "@/lib/storedJson";
 
 interface TabConfig {
   id: string;
@@ -85,10 +86,11 @@ export function GUIConfigPanel() {
   const canConfigureGUI = hasPermission('configure_gui_advanced');
   const canCreateDelete = isAdmin();
   const [tabs, setTabs] = useState<TabConfig[]>(() => {
-    const saved = localStorage.getItem('mouse_gui_tabs');
-    if (saved) {
+    // Synced from other clients, so it may be missing, corrupt or not a list.
+    const stored = readStoredObjectList<TabConfig>('mouse_gui_tabs');
+    if (stored.length > 0) {
       const allowedDefaultIds = new Set(defaultTabs.map((t) => t.id));
-      const savedTabs: TabConfig[] = (JSON.parse(saved) as TabConfig[]).filter((tab) =>
+      const savedTabs: TabConfig[] = stored.filter((tab) =>
         tab.isCustom ? true : allowedDefaultIds.has(tab.id),
       );
       // Merge any missing default tabs into saved config
@@ -106,8 +108,7 @@ export function GUIConfigPanel() {
   });
 
   const [panels, setPanels] = useState<PanelConfig[]>(() => {
-    const saved = localStorage.getItem('mouse_gui_panels');
-    return saved ? JSON.parse(saved) : defaultPanels;
+    return readStoredObjectList<PanelConfig>('mouse_gui_panels', defaultPanels);
   });
 
   const [newTabName, setNewTabName] = useState("");
@@ -140,8 +141,7 @@ export function GUIConfigPanel() {
   }, [theme]);
   
   const [customWidgets, setCustomWidgets] = useState<CustomWidget[]>(() => {
-    const saved = localStorage.getItem('mouse_gui_widgets');
-    return saved ? JSON.parse(saved) : [];
+    return readStoredObjectList<CustomWidget>('mouse_gui_widgets');
   });
   const [newWidget, setNewWidget] = useState<Partial<CustomWidget>>({
     name: '',
@@ -393,7 +393,7 @@ export function GUIConfigPanel() {
                         )}
                       </div>
                       <div className="flex items-center gap-1">
-                        <Button 
+                        <Button aria-label={`Move ${tab.name} up`} 
                           variant="ghost" 
                           size="icon" 
                           className="h-7 w-7"
@@ -402,7 +402,7 @@ export function GUIConfigPanel() {
                         >
                           <ArrowUp className="h-3 w-3" />
                         </Button>
-                        <Button 
+                        <Button aria-label={`Move ${tab.name} down`} 
                           variant="ghost" 
                           size="icon" 
                           className="h-7 w-7"
@@ -411,7 +411,7 @@ export function GUIConfigPanel() {
                         >
                           <ArrowDown className="h-3 w-3" />
                         </Button>
-                        <Button 
+                        <Button aria-label={tab.visible ? `Hide ${tab.name}` : `Show ${tab.name}`} 
                           variant="ghost" 
                           size="icon" 
                           className="h-7 w-7"
@@ -421,7 +421,7 @@ export function GUIConfigPanel() {
                           {tab.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
                         </Button>
                         {tab.isCustom && canCreateDelete && (
-                          <Button 
+                          <Button aria-label={`Delete tab ${tab.name}`} 
                             variant="ghost" 
                             size="icon" 
                             className="h-7 w-7 text-destructive"
@@ -443,14 +443,14 @@ export function GUIConfigPanel() {
                   <div className="space-y-2">
                     <Label>Add Custom Tab</Label>
                     <div className="flex gap-2">
-                      <Input 
+                      <Input aria-label="New tab name" 
                         placeholder="Tab name..."
                         value={newTabName}
                         onChange={(e) => setNewTabName(e.target.value)}
                         onKeyDown={(e) => e.key === "Enter" && addCustomTab()}
                         data-testid="input-new-tab-name"
                       />
-                      <Button onClick={addCustomTab} data-testid="button-add-tab">
+                      <Button aria-label="Add tab" onClick={addCustomTab} data-testid="button-add-tab">
                         <Plus className="h-4 w-4" />
                       </Button>
                     </div>
@@ -477,7 +477,7 @@ export function GUIConfigPanel() {
                     <div className="flex items-center justify-between">
                       <span className="font-medium">{panel.name}</span>
                       <div className="flex items-center gap-2">
-                        <Switch 
+                        <Switch aria-label={`Show ${panel.name}`} 
                           checked={panel.visible}
                           onCheckedChange={() => togglePanelVisibility(panel.id)}
                           data-testid={`switch-panel-visible-${panel.id}`}
@@ -492,7 +492,7 @@ export function GUIConfigPanel() {
                           value={panel.position}
                           onValueChange={(v) => updatePanelPosition(panel.id, v as PanelConfig["position"])}
                         >
-                          <SelectTrigger className="h-8" data-testid={`select-panel-position-${panel.id}`}>
+                          <SelectTrigger aria-label="Position" className="h-8" data-testid={`select-panel-position-${panel.id}`}>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -503,7 +503,7 @@ export function GUIConfigPanel() {
                         </Select>
                       </div>
                       <div className="flex items-center gap-2 pt-5">
-                        <Switch 
+                        <Switch aria-label={`${panel.name} draggable`} 
                           checked={panel.draggable}
                           onCheckedChange={() => togglePanelDraggable(panel.id)}
                           disabled={panel.position !== "floating"}
@@ -526,7 +526,7 @@ export function GUIConfigPanel() {
               </CardHeader>
               <CardContent>
                 <Select value={theme} onValueChange={(v) => setTheme(v as typeof theme)}>
-                  <SelectTrigger data-testid="select-theme">
+                  <SelectTrigger aria-label="Theme" data-testid="select-theme">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -573,7 +573,7 @@ export function GUIConfigPanel() {
                           {widget.command}
                         </span>
                         {canCreateDelete && (
-                          <Button 
+                          <Button aria-label={`Delete widget ${widget.name}`} 
                             variant="ghost" 
                             size="icon" 
                             className="h-7 w-7 text-destructive"
@@ -598,7 +598,7 @@ export function GUIConfigPanel() {
                   <div className="grid grid-cols-4 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs text-muted-foreground">Widget Name</Label>
-                      <Input 
+                      <Input aria-label="Widget Name" 
                         placeholder="e.g., Arm Drone"
                         value={newWidget.name || ''}
                         onChange={(e) => setNewWidget(prev => ({ ...prev, name: e.target.value }))}
@@ -611,7 +611,7 @@ export function GUIConfigPanel() {
                         value={newWidget.type} 
                         onValueChange={(v) => setNewWidget(prev => ({ ...prev, type: v as 'button' | 'display' }))}
                       >
-                        <SelectTrigger data-testid="select-widget-type">
+                        <SelectTrigger aria-label="Type" data-testid="select-widget-type">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -626,7 +626,7 @@ export function GUIConfigPanel() {
                         value={newWidget.targetPage} 
                         onValueChange={(v) => setNewWidget(prev => ({ ...prev, targetPage: v }))}
                       >
-                        <SelectTrigger data-testid="select-widget-page">
+                        <SelectTrigger aria-label="Target Page" data-testid="select-widget-page">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -639,13 +639,13 @@ export function GUIConfigPanel() {
                     <div className="space-y-1">
                       <Label className="text-xs text-muted-foreground">Command</Label>
                       <div className="flex gap-1">
-                        <Input 
+                        <Input aria-label="Command" 
                           placeholder="mavlink_shell '...'"
                           value={newWidget.command || ''}
                           onChange={(e) => setNewWidget(prev => ({ ...prev, command: e.target.value }))}
                           data-testid="input-widget-command"
                         />
-                        <Button onClick={addCustomWidget} data-testid="button-add-widget">
+                        <Button aria-label="Add widget" onClick={addCustomWidget} data-testid="button-add-widget">
                           <Plus className="h-4 w-4" />
                         </Button>
                       </div>

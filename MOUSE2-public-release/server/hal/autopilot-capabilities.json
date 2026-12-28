@@ -1,0 +1,33 @@
+{
+  "$comment": "The per-autopilot mission rules, in one place. scripts/mavlink_mission.py enforces them (build_mission_items, cmd_download); tests/python/test_hal_capabilities.py fails if the bridge and this table disagree. Change both together, and run the SITL harness (tests/sitl/README.md) before changing a rule. legacyFenceRally: the fence and rally bridges (scripts/mavlink_fence.py, mavlink_rally.py) speak ArduPilot's FENCE_POINT/RALLY_POINT protocol; false = they refuse before sending anything (mavlink_common.legacy_fence_rally_refusal). Generic autopilots are tried, as before.",
+  "schemaVersion": 1,
+  "autopilots": {
+    "ardupilot": {
+      "label": "ArduPilot",
+      "mavAutopilot": [3],
+      "bridgeAutopilot": "ardupilot",
+      "missionSeq0IsHome": true,
+      "refusesConditionChangeAlt": true,
+      "doJumpSeqOffset": 0,
+      "legacyFenceRally": true
+    },
+    "px4": {
+      "label": "PX4",
+      "mavAutopilot": [12],
+      "bridgeAutopilot": "px4",
+      "missionSeq0IsHome": false,
+      "refusesConditionChangeAlt": true,
+      "doJumpSeqOffset": -1,
+      "legacyFenceRally": false
+    },
+    "generic": {
+      "label": "Generic MAVLink",
+      "mavAutopilot": [],
+      "bridgeAutopilot": "generic",
+      "missionSeq0IsHome": false,
+      "refusesConditionChangeAlt": false,
+      "doJumpSeqOffset": -1,
+      "legacyFenceRally": true
+    }
+  }
+}

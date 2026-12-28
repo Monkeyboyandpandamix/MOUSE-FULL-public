@@ -1,4 +1,6 @@
 #!/bin/bash
+# Run from the project folder, wherever the script was started from.
+cd "$(dirname "$0")" || exit 1
 echo ""
 echo "==================================================="
 echo "  M.O.U.S.E. Ground Control Station"

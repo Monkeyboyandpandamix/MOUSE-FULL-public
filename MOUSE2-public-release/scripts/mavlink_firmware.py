@@ -5,7 +5,13 @@ import os
 import shlex
 import subprocess
 import sys
-from typing import Tuple
+import time
+from typing import Optional, Tuple
+
+MAV_MODE_FLAG_SAFETY_ARMED = 128
+MAV_AUTOPILOT_INVALID = 8
+FLASH_TIMEOUT_S = float(os.environ.get("MOUSE_FIRMWARE_TIMEOUT_S", "600"))
+RECOVER_TIMEOUT_S = 120.0
 
 
 def parse_connection(conn: str) -> Tuple[str, str]:
@@ -21,14 +27,60 @@ def parse_connection(conn: str) -> Tuple[str, str]:
     return conn, "115200"
 
 
-def run_with_template(template: str, firmware_path: str, port: str, baud: str):
+def run_with_template(template: str, firmware_path: str, port: str, baud: str, timeout: float = FLASH_TIMEOUT_S):
     cmd = (
         template.replace("{file}", shlex.quote(firmware_path))
         .replace("{port}", shlex.quote(port))
         .replace("{baud}", shlex.quote(str(baud)))
     )
-    proc = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Without a limit a hung uploader kept the server's firmware state "busy"
+        # until it restarted.
+        return 124, "", f"Uploader did not finish within {int(timeout)} s"
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def armed_state(port: str, baud: str, timeout: float = 3.0, mavutil=None, clock=time.monotonic) -> Optional[bool]:
+    """True/False from the autopilot's HEARTBEAT, or None if none is heard.
+
+    Flashing and bootloader recovery reboot the flight controller. They are
+    refused while it reports itself armed. A board already in its bootloader
+    sends no heartbeat (None), so recovery of a bricked board still works.
+    """
+    if mavutil is None:
+        try:
+            from pymavlink import mavutil as _mavutil  # type: ignore
+        except Exception:
+            return None
+        mavutil = _mavutil
+    try:
+        mav = mavutil.mavlink_connection(port, baud=int(baud or 115200), autoreconnect=False)
+    except Exception:
+        return None
+    try:
+        deadline = clock() + timeout
+        while clock() < deadline:
+            hb = mav.recv_match(type="HEARTBEAT", blocking=True, timeout=max(0.05, deadline - clock()))
+            if hb is None:
+                continue
+            if int(getattr(hb, "autopilot", MAV_AUTOPILOT_INVALID)) == MAV_AUTOPILOT_INVALID:
+                continue  # a GCS, camera or gimbal, not the flight controller
+            return bool(int(getattr(hb, "base_mode", 0)) & MAV_MODE_FLAG_SAFETY_ARMED)
+        return None
+    finally:
+        try:
+            mav.close()
+        except Exception:
+            pass
+
+
+def refuse_if_armed(port: str, baud: str, action: str, **kw) -> bool:
+    if armed_state(port, baud, **kw) is True:
+        print(json.dumps({"success": False, "error": f"Vehicle is armed: disarm it before {action}"}))
+        return True
+    return False
 
 
 def cmd_flash(args):
@@ -54,6 +106,9 @@ def cmd_flash(args):
                 }
             )
         )
+        sys.exit(1)
+
+    if refuse_if_armed(port, baud, "flashing firmware"):
         sys.exit(1)
 
     rc, out, err = run_with_template(template, firmware, port, baud)
@@ -83,7 +138,10 @@ def cmd_recover(args):
         )
         sys.exit(1)
 
-    rc, out, err = run_with_template(template, "", port, baud)
+    if refuse_if_armed(port, baud, "bootloader recovery"):
+        sys.exit(1)
+
+    rc, out, err = run_with_template(template, "", port, baud, timeout=RECOVER_TIMEOUT_S)
     if rc != 0:
         print(json.dumps({"success": False, "error": "Bootloader recovery failed", "stdout": out[-2000:], "stderr": err[-2000:]}))
         sys.exit(1)

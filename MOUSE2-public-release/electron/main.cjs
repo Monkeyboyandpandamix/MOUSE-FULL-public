@@ -3,6 +3,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');
+const { isAppUrl, classifyUrl } = require('./urlPolicy.cjs');
 
 let mainWindow;
 let serverProcess;
@@ -10,39 +11,57 @@ let isQuitting = false;
 const isDev = !app.isPackaged;
 let PORT = parseInt(process.env.PORT || '5000', 10);
 
-function shutdownServer() {
-  if (serverProcess && !serverProcess.killed) {
-    console.log('Shutting down server...');
-    serverProcess.kill('SIGTERM');
-    
-    setTimeout(() => {
-      if (serverProcess && !serverProcess.killed) {
-        console.log('Force killing server...');
-        serverProcess.kill('SIGKILL');
-      }
-    }, 2000);
-    
-    serverProcess = null;
+// One copy at a time: a second would start a second server on the same data
+// folder, and two writers corrupt it. The second launch focuses the first.
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.exit(0);
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+}
+
+/** Ends the server; on Windows also the Python bridges it started. */
+function signalServer(child, force) {
+  if (process.platform === 'win32') {
+    // Windows has no SIGTERM: kill() ends only the server process and leaves
+    // its children running. taskkill /T ends the whole tree.
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill());
+    return;
   }
+  child.kill(force ? 'SIGKILL' : 'SIGTERM');
 }
 
-function cleanup() {
-  if (isQuitting) return;
-  isQuitting = true;
-  
-  console.log('Cleaning up...');
-  shutdownServer();
+// The server saves its runtime state and stops its helper programs on
+// SIGTERM, and exits by itself within 6 s (server/index.ts).
+const SERVER_STOP_GRACE_MS = 7000;
+
+/** Stops the server and resolves once it has exited. */
+function stopServer() {
+  const child = serverProcess;
+  serverProcess = null;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  console.log('Shutting down server...');
+  return new Promise((resolve) => {
+    const forceTimer = setTimeout(() => {
+      console.log('Server did not stop in time; ending it.');
+      signalServer(child, true);
+    }, SERVER_STOP_GRACE_MS);
+    child.once('close', () => {
+      clearTimeout(forceTimer);
+      resolve();
+    });
+    signalServer(child, false);
+  });
 }
 
-process.on('SIGINT', () => {
-  cleanup();
-  app.quit();
-});
+let serverStopped = false;
 
-process.on('SIGTERM', () => {
-  cleanup();
-  app.quit();
-});
+process.on('SIGINT', () => app.quit());
+process.on('SIGTERM', () => app.quit());
 
 function getDataPath() {
   const userDataPath = app.getPath('userData');
@@ -73,7 +92,9 @@ function findAvailablePort(startPort) {
   });
 }
 
-function waitForServer(port, maxAttempts = 60) {
+// Up to 60 s: a cold start on a busy or slow machine (first database migration,
+// many dependencies to load) can take well over the old 15 s.
+function waitForServer(port, maxAttempts = 240) {
   return new Promise((resolve, reject) => {
     let attempts = 0;
     const check = () => {
@@ -119,9 +140,12 @@ async function startServer() {
     ELECTRON_APP: 'true'
   };
 
-  const nodePath = process.execPath.includes('electron') 
-    ? 'node' 
-    : process.execPath;
+  // Packaged: run the server on the app's own Electron binary in Node mode, so
+  // the app needs no system Node and native modules match the ABI electron-builder
+  // rebuilt them for. Development: the repo's node_modules are built for the
+  // system Node, so use that.
+  const nodePath = app.isPackaged ? process.execPath : 'node';
+  if (app.isPackaged) env.ELECTRON_RUN_AS_NODE = '1';
 
   serverProcess = spawn(nodePath, [serverPath], {
     env,
@@ -145,7 +169,7 @@ async function startServer() {
 
   serverProcess.on('close', (code) => {
     console.log(`Server process exited with code ${code}`);
-    if (code !== 0 && code !== null && mainWindow) {
+    if (!isQuitting && code !== 0 && code !== null && mainWindow) {
       dialog.showErrorBox('Server Error', `Server exited unexpectedly with code ${code}`);
     }
   });
@@ -171,6 +195,7 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
       preload: preloadPath
     },
     autoHideMenuBar: true,
@@ -190,12 +215,16 @@ function createWindow() {
   let loadAttempts = 0;
   const maxLoadAttempts = 5;
   
-  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    // A failed iframe (e.g. a Drive video preview while offline) or an aborted
+    // load (-3, superseded navigation) is not the app failing to load: do not
+    // reload the whole GCS for it.
+    if (!isMainFrame || errorCode === -3 || !mainWindow || mainWindow.isDestroyed()) return;
     loadAttempts++;
     console.log(`Load failed (attempt ${loadAttempts}): ${errorDescription}`);
     if (loadAttempts < maxLoadAttempts) {
       setTimeout(() => {
-        mainWindow.loadURL(url);
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(url);
       }, 1000);
     } else {
       dialog.showErrorBox('Connection Error', 
@@ -207,16 +236,35 @@ function createWindow() {
     mainWindow = null;
   });
 
+  // RI-SEC7 / ELECTRON-NAV: only this shell's own origin (exact port) loads
+  // in an app window, where the preload's electronAPI is available. Any other
+  // localhost port used to be allowed too. Other http(s) URLs open in the
+  // system browser; every other scheme is denied.
   mainWindow.webContents.setWindowOpenHandler(({ url: externalUrl }) => {
-    if (externalUrl.startsWith('http') && !externalUrl.includes('127.0.0.1') && !externalUrl.includes('localhost')) {
-      shell.openExternal(externalUrl);
-      return { action: 'deny' };
-    }
-    return { action: 'allow' };
+    const kind = classifyUrl(externalUrl, PORT);
+    if (kind === 'app') return { action: 'allow' };
+    if (kind === 'external') shell.openExternal(new URL(externalUrl).toString());
+    return { action: 'deny' };
+  });
+
+  // The window itself must not navigate away from the GCS (a link or a
+  // redirect would otherwise load a foreign page with the preload attached).
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const kind = classifyUrl(targetUrl, PORT);
+    if (kind === 'app') return;
+    event.preventDefault();
+    if (kind === 'external') shell.openExternal(new URL(targetUrl).toString());
   });
 }
 
+/** IPC is answered only for the GCS page itself. */
+function fromApp(event) {
+  const url = event && event.senderFrame ? event.senderFrame.url : '';
+  if (!isAppUrl(url, PORT)) throw new Error('IPC refused: sender is not the GCS window');
+}
+
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return;
   console.log('Starting M.O.U.S.E. Ground Control Station...');
   console.log('Data directory:', getDataPath());
   
@@ -246,6 +294,7 @@ app.whenReady().then(async () => {
     // Close splash and open main window
     mainWindow.close();
     createWindow();
+    showBootstrapCredentialsNotice();
   } catch (error) {
     console.error('Failed to start server:', error);
     dialog.showErrorBox('Startup Error', `Failed to start server: ${error.message}`);
@@ -261,26 +310,61 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  cleanup();
   app.quit();
 });
 
-app.on('before-quit', () => {
-  cleanup();
+// Hold the quit until the server has stopped, so it can save its state and
+// end its helper programs instead of being cut off mid-write.
+app.on('before-quit', (event) => {
+  if (serverStopped) return;
+  event.preventDefault();
+  if (isQuitting) return;
+  isQuitting = true;
+  stopServer().finally(() => {
+    serverStopped = true;
+    app.quit();
+  });
 });
 
-ipcMain.handle('get-data-path', () => {
+/**
+ * On first start the server creates the admin, operator and viewer accounts
+ * with random passwords and writes them to a file only this user can read.
+ * Tell the operator where it is; nothing else would.
+ */
+function showBootstrapCredentialsNotice() {
+  const file = path.join(getDataPath(), 'bootstrap_credentials.txt');
+  if (!fs.existsSync(file)) return;
+  dialog
+    .showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'First sign-in',
+      message: 'Sign-in accounts were created with random passwords.',
+      detail: `They are in:\n${file}\n\nSign in, change the passwords in Admin > Users, then delete the file.`,
+      buttons: ['Show file', 'OK'],
+      defaultId: 0,
+    })
+    .then(({ response }) => {
+      if (response === 0) shell.showItemInFolder(file);
+    })
+    .catch(() => {});
+}
+
+ipcMain.handle('get-data-path', (event) => {
+  fromApp(event);
   return getDataPath();
 });
 
 ipcMain.handle('show-open-dialog', async (event, options) => {
+  fromApp(event);
   return dialog.showOpenDialog(mainWindow, options);
 });
 
 ipcMain.handle('show-save-dialog', async (event, options) => {
+  fromApp(event);
   return dialog.showSaveDialog(mainWindow, options);
 });
 
-ipcMain.handle('get-app-version', () => {
+ipcMain.handle('get-app-version', (event) => {
+  fromApp(event);
   return app.getVersion();
 });

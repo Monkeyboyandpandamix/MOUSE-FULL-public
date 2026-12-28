@@ -1,3 +1,5 @@
+// RI-SEC9b: keep first, before anything that builds zod schemas.
+import "./lib/zodConfig";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./index.css";
@@ -7,6 +9,7 @@ import {
   readStoredSessionToken,
   writeStoredSession,
 } from "@/lib/clientState";
+import { createSessionFetch } from "@/lib/sessionExpiry";
 
 const SUPPRESSED_PATTERNS = [
   "_leaflet_pos",
@@ -61,26 +64,9 @@ window.addEventListener("unhandledrejection", (event) => {
 }, true);
 
 const originalFetch = window.fetch.bind(window);
-window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-  const token = readStoredSessionToken();
-  const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  // Only inject token for same-origin relative API paths to prevent token exfiltration
-  const isApiRequest = reqUrl.startsWith("/api/") && !reqUrl.startsWith("http");
-
-  if (!token || !isApiRequest) {
-    return originalFetch(input, init);
-  }
-
-  const headers = new Headers(init?.headers || {});
-  if (!headers.has("X-Session-Token")) {
-    headers.set("X-Session-Token", token);
-  }
-
-  return originalFetch(input, {
-    ...init,
-    headers,
-  });
-};
+// Adds the session token to relative /api/ requests, and returns to the login
+// screen when the server refuses that token (expired or revoked session).
+window.fetch = createSessionFetch(originalFetch);
 
 async function hydrateSessionFromServer() {
   const token = readStoredSessionToken();
@@ -94,8 +80,15 @@ async function hydrateSessionFromServer() {
       method: "GET",
       headers: { "X-Session-Token": token },
     });
-    if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
       throw new Error(`session check failed (${response.status})`);
+    }
+    if (!response.ok) {
+      // Server restarting, proxy 502, field-link blip: the session may still be
+      // valid. Keep the stored one rather than logging the operator out mid-flight;
+      // the next page load checks it again, and the server still refuses it if not.
+      console.warn(`[session] check returned ${response.status}; keeping the stored session`);
+      return;
     }
     const data = await response.json();
     if (!data?.success || !data?.user) {
@@ -113,7 +106,12 @@ async function hydrateSessionFromServer() {
       isLoggedIn: true,
     };
     writeStoredSession(session);
-  } catch {
+  } catch (err) {
+    // A network error (fetch rejects with TypeError) says nothing about the session.
+    if (err instanceof TypeError) {
+      console.warn("[session] server unreachable; keeping the stored session", err);
+      return;
+    }
     clearStoredSession();
   }
 }

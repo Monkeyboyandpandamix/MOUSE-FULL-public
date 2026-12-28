@@ -80,16 +80,20 @@ export function buildPluginToolSpawnSpec(opts: {
 
   const finalArgs = [...baseArgs, ...userArgs];
 
-  if ((command === "bash" || command === "sh") && finalArgs.length > 0) {
-    const scriptPath = assertSafePath(pluginDir, path.resolve(pluginDir, finalArgs[0]));
-    if (!existsSync(scriptPath)) {
-      throw new Error("Shell script not found in plugin directory");
+  // RI-SEC8: every allowlisted bare executable is an interpreter. The manifest's own
+  // first argument must be a script file inside the plugin directory, so neither the
+  // manifest nor runtime user args can turn the interpreter into `-c <code>`,
+  // `-e <code>`, `-m module` or a script elsewhere on disk. User args always come
+  // after the script and reach it as plain argv.
+  if (ALLOWED_EXECUTABLES.has(command)) {
+    const first = baseArgs[0];
+    if (!first) {
+      throw new Error(`Tool using '${command}' must name a script in its args`);
     }
-    finalArgs[0] = scriptPath;
-  }
-
-  if ((command === "node" || command === "python3") && finalArgs.length > 0 && (finalArgs[0].includes("/") || finalArgs[0].startsWith("."))) {
-    const scriptPath = assertSafePath(pluginDir, path.resolve(pluginDir, finalArgs[0]));
+    if (first.startsWith("-")) {
+      throw new Error("Interpreter options are not allowed; the first arg must be a plugin script");
+    }
+    const scriptPath = assertSafePath(pluginDir, path.resolve(pluginDir, first));
     if (!existsSync(scriptPath)) {
       throw new Error("Script not found in plugin directory");
     }
@@ -101,4 +105,21 @@ export function buildPluginToolSpawnSpec(opts: {
     args: finalArgs,
     cwd: pluginDir,
   };
+}
+
+/**
+ * Names of server settings a plugin tool must not inherit: credentials, keys
+ * and secrets (Firebase service account, Google client secret, session and
+ * signing secrets, API keys, bootstrap passwords, database URLs with a
+ * password). A plugin is third-party code; it gets PATH, locale, Python and
+ * the like, not the server's secrets.
+ */
+const SECRET_ENV_NAME = /SECRET|PASSWORD|PASSWD|PRIVATE|TOKEN|CREDENTIAL|SERVICE_ACCOUNT|AUTH_CODES|_KEY$|^DATABASE_URL$/i;
+
+export function pluginToolEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (!SECRET_ENV_NAME.test(name)) out[name] = value;
+  }
+  return out;
 }

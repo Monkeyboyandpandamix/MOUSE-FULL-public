@@ -31,10 +31,11 @@ def connect_mav(mavutil, conn: str, timeout: float):
     conn_str = parse_connection(conn)
     if not conn_str:
         raise RuntimeError("Connection string required")
-    mav = mavutil.mavlink_connection(conn_str, autoreconnect=False)
+    from mavlink_common import no_heartbeat_message, open_mavlink
+    mav = open_mavlink(mavutil, conn_str)
     hb = mav.wait_heartbeat(timeout=timeout)
     if hb is None:
-        raise RuntimeError("No heartbeat received")
+        raise RuntimeError(no_heartbeat_message())
     return mav
 
 

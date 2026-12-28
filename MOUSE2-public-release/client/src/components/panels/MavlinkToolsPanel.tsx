@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { usePermissions } from "@/hooks/usePermissions";
-import { useAppState } from "@/contexts/AppStateContext";
 import { FcConnectionBadge, useFcConnectionString } from "@/components/shared/FcConnectionBadge";
 import { toast } from "sonner";
 import { reportApiError } from "@/lib/apiErrors";
@@ -15,7 +14,6 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 
 export function MavlinkToolsPanel() {
   const { hasPermission } = usePermissions();
-  const { selectedDrone } = useAppState();
   const canUse = hasPermission("system_settings") || hasPermission("run_terminal");
   const connectionString = useFcConnectionString();
   const [snapshot, setSnapshot] = useState<any>(null);
@@ -224,8 +222,9 @@ export function MavlinkToolsPanel() {
         }),
       });
       const data = await res.json();
+      // Show the read-back even when some writes failed.
+      if (data && data.verified) setRadioVerify(data);
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to apply+verify radio profile");
-      setRadioVerify(data);
       if (data.verifiedOk) toast.success("Radio profile applied and verified");
       else toast.error(`Verification mismatches: ${data.mismatches?.length || 0}`);
       await loadRadioStatus();
@@ -391,11 +390,11 @@ export function MavlinkToolsPanel() {
           <div className="grid grid-cols-3 gap-2">
             <div className="space-y-1">
               <Label className="text-xs">Serial Port</Label>
-              <Input value={serialPort} onChange={(e) => setSerialPort(e.target.value)} className="h-8 text-xs" placeholder="1" />
+              <Input aria-label="Serial Port" value={serialPort} onChange={(e) => setSerialPort(e.target.value)} className="h-8 text-xs" placeholder="1" />
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Profile</Label>
-              <Input
+              <Input aria-label="Profile"
                 value={radioProfile}
                 onChange={(e) => setRadioProfile((e.target.value as any) || "long_range")}
                 className="h-8 text-xs"
@@ -430,12 +429,12 @@ export function MavlinkToolsPanel() {
           <div className="space-y-2 rounded border p-2">
             <Label className="text-xs">Modem AT Query (optional external helper)</Label>
             <div className="grid grid-cols-3 gap-2">
-              <Input value={modemPort} onChange={(e) => setModemPort(e.target.value)} className="h-8 text-xs font-mono" placeholder="/dev/ttyUSB0" />
-              <Input value={modemCommand} onChange={(e) => setModemCommand(e.target.value)} className="h-8 text-xs font-mono" placeholder="ATI" />
+              <Input aria-label="Modem serial port" value={modemPort} onChange={(e) => setModemPort(e.target.value)} className="h-8 text-xs font-mono" placeholder="/dev/ttyUSB0" />
+              <Input aria-label="Modem AT command" value={modemCommand} onChange={(e) => setModemCommand(e.target.value)} className="h-8 text-xs font-mono" placeholder="ATI" />
               <Button size="sm" variant="outline" onClick={queryModem} disabled={busy}>Query</Button>
             </div>
             <div className="grid grid-cols-3 gap-2">
-              <Input value={modemProfileId} onChange={(e) => setModemProfileId(e.target.value)} className="h-8 text-xs" placeholder="long_range" />
+              <Input aria-label="Modem profile ID" value={modemProfileId} onChange={(e) => setModemProfileId(e.target.value)} className="h-8 text-xs" placeholder="long_range" />
               <Button size="sm" variant="outline" onClick={() => void loadModemProfiles()} disabled={busy}>Profiles</Button>
               <Button size="sm" variant="secondary" onClick={applyModemProfile} disabled={busy}>Apply Profile</Button>
             </div>
@@ -461,7 +460,7 @@ export function MavlinkToolsPanel() {
         </CardHeader>
         <CardContent className="space-y-2">
           <div className="flex gap-2">
-            <Input value={localPort} onChange={(e) => setLocalPort(e.target.value)} className="h-8 text-xs w-32" placeholder="5760" />
+            <Input aria-label="Local passthrough port" value={localPort} onChange={(e) => setLocalPort(e.target.value)} className="h-8 text-xs w-32" placeholder="5760" />
             <Button size="sm" onClick={startPassthrough} disabled={busy}>Start</Button>
             <Button size="sm" variant="outline" onClick={stopPassthrough} disabled={busy}>Stop</Button>
             <Button size="sm" variant="ghost" onClick={refreshPassthrough} disabled={busy}>Refresh</Button>
@@ -493,29 +492,29 @@ export function MavlinkToolsPanel() {
             <Button size="sm" variant="outline" onClick={() => vehicleAction("disarm")} disabled={busy}>Disarm</Button>
           </div>
           <div className="flex gap-2">
-            <Input value={mode} onChange={(e) => setMode(e.target.value.toUpperCase())} className="h-8 text-xs font-mono" placeholder="GUIDED" />
+            <Input aria-label="Flight mode" value={mode} onChange={(e) => setMode(e.target.value.toUpperCase())} className="h-8 text-xs font-mono" placeholder="GUIDED" />
             <Button size="sm" variant="secondary" onClick={() => vehicleAction("set_mode")} disabled={busy}>Set Mode</Button>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
               <Label className="text-xs">X (pitch)</Label>
-              <Input value={x} onChange={(e) => setX(e.target.value)} className="h-8 text-xs" />
+              <Input aria-label="X (pitch)" value={x} onChange={(e) => setX(e.target.value)} className="h-8 text-xs" />
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Y (roll)</Label>
-              <Input value={y} onChange={(e) => setY(e.target.value)} className="h-8 text-xs" />
+              <Input aria-label="Y (roll)" value={y} onChange={(e) => setY(e.target.value)} className="h-8 text-xs" />
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Z (throttle 0..1000)</Label>
-              <Input value={z} onChange={(e) => setZ(e.target.value)} className="h-8 text-xs" />
+              <Input aria-label="Z (throttle 0..1000)" value={z} onChange={(e) => setZ(e.target.value)} className="h-8 text-xs" />
             </div>
             <div className="space-y-1">
               <Label className="text-xs">R (yaw)</Label>
-              <Input value={r} onChange={(e) => setR(e.target.value)} className="h-8 text-xs" />
+              <Input aria-label="R (yaw)" value={r} onChange={(e) => setR(e.target.value)} className="h-8 text-xs" />
             </div>
           </div>
           <div className="flex gap-2">
-            <Input value={durationMs} onChange={(e) => setDurationMs(e.target.value)} className="h-8 text-xs w-32" placeholder="400" />
+            <Input aria-label="Duration (ms)" value={durationMs} onChange={(e) => setDurationMs(e.target.value)} className="h-8 text-xs w-32" placeholder="400" />
             <Button size="sm" onClick={sendManual} disabled={busy}>Send Manual Frame</Button>
           </div>
         </CardContent>

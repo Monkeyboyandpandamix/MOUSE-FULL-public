@@ -4,29 +4,30 @@ import { reportApiError } from "@/lib/apiErrors";
 export interface FenceSyncOptions {
   connectionString: string;
   zones?: any[];
+  /** The zone to make the vehicle fence (FENCE-KIND); defaults to the first enabled keep-in zone. */
+  zoneId?: string;
+  droneId?: string;
 }
 
-export async function uploadFenceToFc({ connectionString, zones = [] }: FenceSyncOptions) {
+export async function uploadFenceToFc({ connectionString, zones = [], zoneId, droneId }: FenceSyncOptions) {
   if (!connectionString) {
     toast.error("No flight controller connection configured. Set in Drone Selection panel.");
     return { success: false };
   }
   try {
-    const enabledZones = zones.filter((z: any) => z.enabled !== false);
-    if (enabledZones.length > 1) {
-      toast.warning(
-        "FC supports a single polygon fence. Only the first enabled zone will be uploaded.",
-        { duration: 5000 }
-      );
-    }
     const res = await fetch("/api/mavlink/fence/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ connectionString, zones }),
+      body: JSON.stringify({ connectionString, zones, ...(zoneId ? { zoneId } : {}), ...(droneId ? { droneId } : {}) }),
     });
     const data = await res.json();
     if (!res.ok || !data.success) throw new Error(data.error || "Upload failed");
-    toast.success(`Uploaded FC fence (${data.uploadedPoints || 0} points)`);
+    toast.success(`Uploaded "${data.zoneName || "zone"}" as the FC fence (${data.uploadedPoints || 0} points)`);
+    const others = Array.isArray(data.notUploaded) ? data.notUploaded.length : 0;
+    if (others > 0) {
+      // The FC holds one keep-in polygon; the other zones are enforced by the server only.
+      toast.info(`${others} other zone(s) stay server-enforced only (the FC holds one keep-in polygon).`, { duration: 6000 });
+    }
     return { success: true, ...data };
   } catch (e: any) {
     toast.error(e.message || "Failed to upload fence to FC");

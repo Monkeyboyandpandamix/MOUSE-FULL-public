@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +49,14 @@ const statusIcons: Record<string, { icon: typeof Plane; color: string; label: st
   maintenance: { icon: Wrench, color: "text-orange-500", label: "Maintenance" },
 };
 
+/** GET /api/serial-ports: serial device files on the machine running the server. */
+interface SerialPortScan {
+  status: "idle" | "scanning" | "done" | "error";
+  ports: Array<{ path: string; name: string }>;
+  note?: string;
+  error?: string;
+}
+
 const gpsStatusLabels: Record<string, { label: string; color: string }> = {
   no_fix: { label: "No Fix", color: "text-red-500" },
   "2d_fix": { label: "2D Fix", color: "text-amber-500" },
@@ -68,6 +76,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [editingDrone, setEditingDrone] = useState<Drone | null>(null);
   const [showSkipButton, setShowSkipButton] = useState(true);
+  const [serialScan, setSerialScan] = useState<SerialPortScan>({ status: "idle", ports: [] });
   const [newDrone, setNewDrone] = useState({
     name: "",
     callsign: "",
@@ -157,7 +166,8 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
   const handleSelectDrone = (drone: Drone) => {
     selectDrone(drone);
     onDroneSelected(drone);
-    toast.success(`Connected to ${drone.name} (${drone.callsign})`);
+    // UX-2: selecting a drone does not connect to it; say what actually happened.
+    toast.success(`Selected ${drone.name} (${drone.callsign})`);
   };
 
   const handleAddDrone = () => {
@@ -166,6 +176,39 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
       return;
     }
     createDroneMutation.mutate(newDrone);
+  };
+
+  // Lists the serial devices present on the server machine. It does not open
+  // them, so it cannot tell a flight controller from any other serial device;
+  // the operator picks one.
+  const scanSerialPorts = async () => {
+    setSerialScan({ status: "scanning", ports: [] });
+    try {
+      const res = await fetch("/api/serial-ports");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        const error = typeof data?.error === "string" ? data.error : `Request failed (${res.status})`;
+        setSerialScan({ status: "error", ports: [], error });
+        toast.error(`Serial port scan failed: ${error}`);
+        return;
+      }
+      const ports = Array.isArray(data?.ports)
+        ? (data.ports as unknown[]).filter(
+            (p): p is { path: string; name: string } =>
+              !!p && typeof (p as any).path === "string" && typeof (p as any).name === "string",
+          )
+        : [];
+      setSerialScan({ status: "done", ports, note: typeof data?.note === "string" ? data.note : undefined });
+    } catch (e: any) {
+      const error = e?.message || "Network error";
+      setSerialScan({ status: "error", ports: [], error });
+      toast.error(`Serial port scan failed: ${error}`);
+    }
+  };
+
+  const chooseSerialPort = (path: string) => {
+    setNewDrone((prev) => ({ ...prev, connectionString: `serial:${path}:57600` }));
+    toast.info(`Connection string set to serial:${path}:57600`);
   };
 
   const getStatusInfo = (status: string) => {
@@ -191,7 +234,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
             <Eye className="h-4 w-4 mr-2" />
             Preview Control Page
           </Button>
-          <Button
+          <Button aria-label="Hide skip button"
             variant="ghost"
             size="icon"
             className="h-8 w-8 bg-background/80 backdrop-blur-sm"
@@ -217,9 +260,9 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
         <div className="flex justify-between items-center mb-4">
           <div className="flex items-center gap-2">
             <Badge variant="outline" className="px-3 py-1">
-              {drones.length} Drone{drones.length !== 1 ? "s" : ""} Available
+              {isLoading ? "Loading drones…" : `${drones.length} Drone${drones.length !== 1 ? "s" : ""} Available`}
             </Badge>
-            <Button variant="ghost" size="icon" onClick={() => refetch()} data-testid="button-refresh-drones">
+            <Button aria-label="Refresh drones" variant="ghost" size="icon" onClick={() => refetch()} data-testid="button-refresh-drones">
               <RefreshCw className="h-4 w-4" />
             </Button>
           </div>
@@ -338,31 +381,66 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
 	                    <div className="space-y-3">
 	                      <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-lg">
                         <div className="flex items-center justify-between mb-2">
-                          <p className="font-semibold text-emerald-400 text-xs">Auto-Detect MAVLink</p>
-                          <Button 
-                            variant="outline" 
+                          <p className="font-semibold text-emerald-400 text-xs">Serial Devices on the Server</p>
+                          <Button
+                            type="button"
+                            variant="outline"
                             size="sm"
-	                            onClick={(e) => {
-	                              e.preventDefault();
-	                              toast.info("Scanning for MAVLink devices...");
-	                              setTimeout(() => {
-	                                const detectedPorts = serialPortOptions.slice(0, 2).map((option, index) => ({
-	                                  port: option.value,
-	                                  name: index === 0 ? "Flight Controller" : "Telemetry Radio",
-	                                }));
-	                                if (detectedPorts.length > 0) {
-	                                  setNewDrone((prev) => ({ ...prev, connectionString: `serial:${detectedPorts[0].port}:57600` }));
-	                                  toast.success(`Found: ${detectedPorts[0].name} on ${detectedPorts[0].port}`);
-	                                } else {
-	                                  toast.error("No MAVLink devices found");
-                                }
-                              }, 1500);
+                            aria-label="Scan for serial devices"
+                            disabled={serialScan.status === "scanning"}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              void scanSerialPorts();
                             }}
                             data-testid="button-scan-mavlink"
                           >
-                            <RefreshCw className="h-3 w-3 mr-1" />
-                            Scan
+                            <RefreshCw className={`h-3 w-3 mr-1 ${serialScan.status === "scanning" ? "animate-spin" : ""}`} />
+                            {serialScan.status === "scanning" ? "Scanning..." : "Scan"}
                           </Button>
+                        </div>
+                        <div className="text-[10px] space-y-1" data-testid="serial-scan-result">
+                          <p
+                            role="status"
+                            aria-live="polite"
+                            className={
+                              serialScan.status === "error"
+                                ? "text-red-400"
+                                : serialScan.status === "done" && serialScan.ports.length === 0
+                                  ? "text-amber-400"
+                                  : "text-muted-foreground"
+                            }
+                          >
+                            {serialScan.status === "error"
+                              ? `Scan failed: ${serialScan.error}`
+                              : serialScan.status === "done" && serialScan.ports.length === 0
+                                ? `No serial devices found on the machine running the server.${serialScan.note ? ` ${serialScan.note}` : ""}`
+                                : serialScan.status === "done"
+                                  ? `${serialScan.ports.length} serial device${serialScan.ports.length === 1 ? "" : "s"} present. Which one is the flight controller was not checked; choose one to use it.`
+                                  : ""}
+                          </p>
+                          {serialScan.status === "done" && serialScan.ports.length > 0 && (
+                            <ul className="flex flex-wrap gap-1">
+                              {serialScan.ports.map((port) => {
+                                const chosen = newDrone.connectionString === `serial:${port.path}:57600`;
+                                return (
+                                  <li key={port.path}>
+                                    <Button
+                                      type="button"
+                                      variant={chosen ? "default" : "outline"}
+                                      size="sm"
+                                      className="h-6 px-2 font-mono text-[10px]"
+                                      aria-label={`Use serial port ${port.path}`}
+                                      aria-pressed={chosen}
+                                      onClick={() => chooseSerialPort(port.path)}
+                                      data-testid={`button-serial-port-${port.name}`}
+                                    >
+                                      {port.path}
+                                    </Button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
                         </div>
 	                        <p className="text-muted-foreground text-[10px]">
 	                          Typical serial ports: <span className="font-mono text-emerald-300">{serialPortOptions[0]?.value}</span>{serialPortOptions[1]?.value ? <> or <span className="font-mono text-emerald-300">{serialPortOptions[1].value}</span></> : null}
@@ -427,7 +505,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
           <Card className="border-dashed border-2">
             <CardContent className="py-12 text-center">
               <Plane className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-              <h3 className="text-lg font-semibold mb-2">No Drones Configured</h3>
+              <h2 className="text-lg font-semibold mb-2">No Drones Configured</h2>
               <p className="text-muted-foreground mb-4">Add your first drone to get started with the ground control station</p>
               {canManageDrones && (
                 <Button onClick={() => setShowAddDialog(true)} data-testid="button-add-first-drone">
@@ -446,7 +524,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                 const StatusIcon = statusInfo.icon;
                 
                 return (
-                  <Card 
+                  <Card
                     key={drone.id} 
                     className="cursor-pointer hover:border-primary/50 transition-all hover:shadow-lg group"
                     onClick={() => handleSelectDrone(drone)}
@@ -464,7 +542,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                             <Plane className={`h-5 w-5 ${statusInfo.color}`} />
                           </div>
                           <div>
-                            <CardTitle className="text-base">{drone.name}</CardTitle>
+                            <CardTitle className="text-base"><button type="button" className="text-left rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Select ${drone.name}`}>{drone.name}</button></CardTitle>
                             <CardDescription className="font-mono text-xs">{drone.callsign}</CardDescription>
                           </div>
                         </div>
@@ -475,19 +553,19 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                           </Badge>
                           {canManageDrones && (
                             <>
-                              <Button
+                              <Button aria-label={`Edit ${drone.name}`}
                                 variant="ghost"
                                 size="icon"
-                                className="h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity"
+                                className="h-8 w-8 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity"
                                 onClick={(e) => handleEditDrone(drone, e)}
                                 data-testid={`button-edit-drone-${drone.id}`}
                               >
                                 <Settings className="h-4 w-4 text-muted-foreground" />
                               </Button>
-                              <Button
+                              <Button aria-label={`Delete ${drone.name}`}
                                 variant="ghost"
                                 size="icon"
-                                className="h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity"
+                                className="h-8 w-8 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   if (confirm(`Remove drone ${drone.name}?`)) {
@@ -512,6 +590,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <div className="p-2 rounded bg-muted/30">
+                              <span className="sr-only">Battery Level </span>
                               <Battery className={`h-4 w-4 mx-auto mb-1 ${
                                 (drone.batteryPercent || 0) > 50 ? 'text-emerald-500' :
                                 (drone.batteryPercent || 0) > 20 ? 'text-amber-500' :
@@ -526,6 +605,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <div className="p-2 rounded bg-muted/30">
+                              <span className="sr-only">Signal Strength </span>
                               <Signal className={`h-4 w-4 mx-auto mb-1 ${
                                 (drone.signalStrength || 0) > 70 ? 'text-emerald-500' :
                                 (drone.signalStrength || 0) > 30 ? 'text-amber-500' :
@@ -540,6 +620,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <div className="p-2 rounded bg-muted/30">
+                              <span className="sr-only">GPS Status </span>
                               <Satellite className={`h-4 w-4 mx-auto mb-1 ${gpsInfo.color}`} />
                               <p className="text-[10px] font-medium">{gpsInfo.label}</p>
                             </div>
@@ -550,6 +631,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <div className="p-2 rounded bg-muted/30">
+                              <span className="sr-only">Position </span>
                               <MapPin className="h-4 w-4 mx-auto mb-1 text-primary" />
                               <p className="text-[10px] font-medium">
                                 {drone.latitude && drone.longitude ? 
@@ -592,7 +674,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Drone Name</Label>
-                    <Input
+                    <Input aria-label="Drone Name"
                       value={editingDrone.name}
                       onChange={(e) => setEditingDrone({ ...editingDrone, name: e.target.value })}
                       data-testid="input-edit-drone-name"
@@ -600,7 +682,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                   </div>
                   <div className="space-y-2">
                     <Label>Connection String</Label>
-                    <Input
+                    <Input aria-label="Connection String"
                       value={editingDrone.connectionString || ""}
                       onChange={(e) => setEditingDrone({ ...editingDrone, connectionString: e.target.value })}
                       placeholder="udp:192.168.1.100:14550"
@@ -616,7 +698,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                       value={editingDrone.motorCount?.toString() || "4"} 
                       onValueChange={(value) => setEditingDrone({ ...editingDrone, motorCount: parseInt(value) })}
                     >
-                      <SelectTrigger data-testid="select-edit-motor-count">
+                      <SelectTrigger aria-label="Motor Count" data-testid="select-edit-motor-count">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -627,7 +709,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                   </div>
                   <div className="space-y-2">
                     <Label>Max Speed (m/s)</Label>
-                    <Input
+                    <Input aria-label="Max Speed (m/s)"
                       type="number"
                       value={editingDrone.maxSpeed || 15}
                       onChange={(e) => setEditingDrone({ ...editingDrone, maxSpeed: parseFloat(e.target.value) || 15 })}
@@ -636,7 +718,7 @@ export function DroneSelectionPanel({ onDroneSelected, onSkipPreview }: DroneSel
                   </div>
                   <div className="space-y-2">
                     <Label>Max Altitude (m)</Label>
-                    <Input
+                    <Input aria-label="Max Altitude (m)"
                       type="number"
                       value={editingDrone.maxAltitude || 120}
                       onChange={(e) => setEditingDrone({ ...editingDrone, maxAltitude: parseFloat(e.target.value) || 120 })}

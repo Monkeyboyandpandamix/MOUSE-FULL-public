@@ -13,6 +13,8 @@ import { useNoFlyZones } from "@/hooks/useNoFlyZones";
 
 import icon from "leaflet/dist/images/marker-icon.png";
 import iconShadow from "leaflet/dist/images/marker-shadow.png";
+import { mapTileSource } from "@/lib/mapTiles";
+import { MapKeyboardAccess } from "@/components/map/MapKeyboardAccess";
 
 let DefaultIcon = L.icon({
   iconUrl: icon,
@@ -25,7 +27,7 @@ L.Marker.prototype.options.icon = DefaultIcon;
 
 const HomeIcon = L.divIcon({
   className: "bg-transparent",
-  html: `<div class="flex items-center justify-center w-6 h-6 bg-emerald-500 text-white rounded-sm border-2 border-white font-bold text-xs shadow-md">H</div>`,
+  html: `<div class="flex items-center justify-center w-6 h-6 bg-emerald-700 text-white rounded-sm border-2 border-white font-bold text-xs shadow-md">H</div>`,
   iconSize: [24, 24],
   iconAnchor: [12, 12],
 });
@@ -76,7 +78,7 @@ function ZoomControls() {
   
   return (
     <div className="absolute bottom-4 right-4 z-[400] flex flex-col gap-1 bg-card/90 backdrop-blur rounded-lg border border-border p-1">
-      <Button 
+      <Button aria-label="Zoom in" 
         variant="ghost" 
         size="icon" 
         className="h-8 w-8"
@@ -84,7 +86,7 @@ function ZoomControls() {
       >
         <ZoomIn className="h-4 w-4" />
       </Button>
-      <Button 
+      <Button aria-label="Zoom out" 
         variant="ghost" 
         size="icon" 
         className="h-8 w-8"
@@ -92,7 +94,7 @@ function ZoomControls() {
       >
         <ZoomOut className="h-4 w-4" />
       </Button>
-      <Button 
+      <Button aria-label="Reset view" 
         variant="ghost" 
         size="icon" 
         className="h-8 w-8"
@@ -138,17 +140,7 @@ export function MissionMap({ waypoints, homePosition, onMapClick, clickEnabled =
 
   const defaultPosition: [number, number] = homePosition || currentLocation || [36.0957, -79.4378];
 
-  const getTileUrl = () => {
-    switch(mapType) {
-      case 'satellite':
-        return "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
-      case 'street':
-        return "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
-      case 'dark':
-      default:
-        return "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
-    }
-  };
+  const tiles = mapTileSource(mapType);
 
   const handleMapClick = useCallback((lat: number, lng: number) => {
     if (onMapClick) {
@@ -177,21 +169,24 @@ export function MissionMap({ waypoints, homePosition, onMapClick, clickEnabled =
         style={{ background: '#0f172a' }}
       >
         <TileLayer
-          attribution='&copy; OpenStreetMap'
-          url={getTileUrl()}
+          key={mapType}
+          attribution={tiles.attribution}
+          url={tiles.url}
+          className={tiles.className}
         />
         
         <MapClickHandler onClick={handleMapClick} enabled={clickEnabled} />
+        <MapKeyboardAccess label="Mission map" onPlace={clickEnabled ? handleMapClick : undefined} placeAction="adds a waypoint" />
         <ZoomControls />
         <NoFlyZoneOverlay zones={noFlyZones} />
         <RegulatoryGeoJsonOverlay operatorPosition={homePosition || currentLocation || undefined} />
 
         {homePosition && (
-          <Marker position={homePosition} icon={HomeIcon} />
+          <Marker title="Home" position={homePosition} icon={HomeIcon} />
         )}
 
         {orderedWaypoints.map((wp, idx) => (
-          <Marker 
+          <Marker title={`Waypoint ${idx + 1}`} 
             key={wp.id || idx} 
             position={[wp.latitude, wp.longitude]} 
             icon={WaypointIcon(idx + 1, wp.action || undefined)} 

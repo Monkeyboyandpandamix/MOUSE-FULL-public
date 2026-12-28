@@ -162,23 +162,6 @@ export const APP_CONFIG_KEYS: readonly AppConfigKey[] = [
     legacyLocalStorageKey: "mouse_ml_nav_config",
   },
 
-  // ── Stabilization ────────────────────────────────────────────────────
-  {
-    key: "stabilization.mlConfig",
-    category: "stabilization",
-    default: { enabled: false, mode: "balanced", aggressiveness: 0.5 },
-    description: "ML stabilization engine config (also auto-engaged by SensorAnomalyMonitor)",
-    legacyLocalStorageKey: "mouse_ml_stabilization_config",
-  },
-  {
-    key: "stabilization.userDisabledAt",
-    category: "stabilization",
-    default: 0,
-    description:
-      "Epoch ms when the operator manually disabled ML stabilization. SensorAnomalyMonitor uses this to suppress auto-engage for a cool-down window.",
-    legacyLocalStorageKey: "mouse_ml_stabilization_user_disabled_at",
-  },
-
   // ── Inputs ───────────────────────────────────────────────────────────
   {
     key: "inputs.settings",

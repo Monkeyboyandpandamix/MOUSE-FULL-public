@@ -1,3 +1,5 @@
+import { NavEstimator, type GeoOrigin } from "../shared/navEstimator";
+
 const GRAVITY = 9.80665;
 const AIR_DENSITY_SEA_LEVEL = 1.225;
 const DRAG_COEFF = 0.47;
@@ -14,6 +16,19 @@ export interface QuadrotorParams {
   momentOfInertiaZ: number;
   thrustCoeff: number;
   torqueCoeff: number;
+  /** Airframe; when omitted it is chosen from motorCount (MATH-D10). */
+  frameType?: FrameType;
+}
+
+/** MATH-D10: the geometry used for torques; previously every frame used the plus-quad fallback. */
+export function frameGeometryFor(params: Pick<QuadrotorParams, "frameType" | "motorCount">): FrameGeometry | undefined {
+  // A frame type whose motor count disagrees with motorCount is ignored (the count wins).
+  if (params.frameType && FRAME_GEOMETRIES[params.frameType] && FRAME_GEOMETRIES[params.frameType].motorCount === params.motorCount) {
+    return FRAME_GEOMETRIES[params.frameType];
+  }
+  const byCount: Record<number, FrameType> = { 3: "tri", 4: "quad_x", 5: "penta", 6: "hex_x", 8: "octo_x" };
+  const t = byCount[params.motorCount];
+  return t ? FRAME_GEOMETRIES[t] : undefined;
 }
 
 export interface VehicleState {
@@ -58,6 +73,7 @@ export interface StabilizationOutput {
 }
 
 export interface KalmanState {
+  /** MATH-D1: metres in a local frame around `origin`: x = north, y = east, z = height above home (up). */
   estimatedPosition: { x: number; y: number; z: number };
   estimatedVelocity: { x: number; y: number; z: number };
   estimatedAttitude: { roll: number; pitch: number; yaw: number };
@@ -65,6 +81,10 @@ export interface KalmanState {
   positionUncertainty: number;
   velocityUncertainty: number;
   attitudeUncertainty: number;
+  /** Home origin of the local frame (first GPS fix), or null before one. */
+  origin?: GeoOrigin | null;
+  /** Rangefinder height above ground (not fused into z). */
+  heightAboveGround?: number | null;
 }
 
 export interface DynamicsSnapshot {
@@ -73,6 +93,10 @@ export interface DynamicsSnapshot {
   gravityForce: number;
   netForce: { x: number; y: number; z: number };
   netTorque: { x: number; y: number; z: number };
+  /** MATH-D17: external (non-commanded) force: drag + rain + payload. No thrust, no gravity. */
+  disturbanceForce: { x: number; y: number; z: number };
+  /** MATH-D17: external torque (payload CG offset); motor torques excluded. */
+  disturbanceTorque: { x: number; y: number; z: number };
   thrustToWeightRatio: number;
   powerConsumption: number;
 }
@@ -108,7 +132,7 @@ export interface MLModelWeights {
   };
 }
 
-export type FrameType = "quad_x" | "quad_plus" | "quad_h" | "hex_x" | "hex_plus" | "octo_x" | "octo_plus" | "octo_v" | "y6" | "y4" | "tri" | "coax_quad";
+export type FrameType = "tri" | "quad_x" | "quad_plus" | "quad_h" | "penta" | "hex_x" | "hex_plus" | "octo_x" | "octo_plus" | "octo_v" | "y6" | "y4" | "coax_quad";
 
 export interface FrameGeometry {
   frameType: FrameType;
@@ -125,14 +149,62 @@ export interface FrameGeometry {
   description: string;
 }
 
+/**
+ * Frame tables (MATH-D16). Convention, shared by every frame and by the
+ * plus-frame fallback in computeTorques: motorAngles are degrees clockwise from
+ * the nose, rollFactor = sin(angle) (motors on the right side give +roll torque),
+ * pitchFactor = cos(angle) (front motors give +pitch torque), optionally scaled
+ * for non-square frames (quad_h). quad_x, quad_plus, quad_h and coax_quad
+ * previously disagreed with their own angles (coax_quad had roll and pitch
+ * swapped). Motors are listed in angle order, NOT ArduPilot motor numbering;
+ * this model is advisory and never drives a vehicle.
+ */
+/**
+ * Merges a request body into engine state. Only keys the state already has are
+ * accepted, with the same type (finite numbers, booleans, nested objects);
+ * anything else throws RangeError (HTTP 400). The routes used Object.assign on
+ * the raw body, so a non-numeric field turned every later computation into NaN
+ * and a "__proto__" key replaced the state object's prototype.
+ */
+export function mergeKnownState<T extends object>(
+  target: T,
+  input: unknown,
+  where: string,
+  check: (key: string, value: number) => boolean = () => true,
+): T {
+  if (input == null) return target;
+  if (typeof input !== "object" || Array.isArray(input)) throw new RangeError(`${where} must be an object`);
+  const next: Record<string, unknown> = { ...(target as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!Object.prototype.hasOwnProperty.call(target, key) || key === "__proto__" || key === "constructor") {
+      throw new RangeError(`${where}.${key} is not a known field`);
+    }
+    const current = (target as Record<string, unknown>)[key];
+    if (typeof current === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value) || !check(key, value)) {
+        throw new RangeError(`${where}.${key} must be a finite number in range`);
+      }
+      next[key] = value;
+    } else if (typeof current === "boolean") {
+      if (typeof value !== "boolean") throw new RangeError(`${where}.${key} must be true or false`);
+      next[key] = value;
+    } else if (current && typeof current === "object" && !Array.isArray(current)) {
+      next[key] = mergeKnownState({ ...(current as object) }, value, `${where}.${key}`, () => true);
+    } else {
+      throw new RangeError(`${where}.${key} cannot be set`);
+    }
+  }
+  return Object.assign(target, next);
+}
+
 export const FRAME_GEOMETRIES: Record<FrameType, FrameGeometry> = {
   quad_x: {
     frameType: "quad_x", label: "Quadcopter X", motorCount: 4,
     motorAngles: [45, 135, 225, 315],
     motorDirections: [1, -1, 1, -1],
     yawFactors: [1, -1, 1, -1],
-    rollFactors: [0.707, -0.707, -0.707, 0.707],
-    pitchFactors: [0.707, 0.707, -0.707, -0.707],
+    rollFactors: [0.707, 0.707, -0.707, -0.707],
+    pitchFactors: [0.707, -0.707, -0.707, 0.707],
     thrustFactors: [1, 1, 1, 1],
     defaultArmLength: 0.25, defaultMass: 2.5,
     description: "Standard X configuration quadcopter",
@@ -142,7 +214,7 @@ export const FRAME_GEOMETRIES: Record<FrameType, FrameGeometry> = {
     motorAngles: [0, 90, 180, 270],
     motorDirections: [1, -1, 1, -1],
     yawFactors: [1, -1, 1, -1],
-    rollFactors: [0, -1, 0, 1],
+    rollFactors: [0, 1, 0, -1],
     pitchFactors: [1, 0, -1, 0],
     thrustFactors: [1, 1, 1, 1],
     defaultArmLength: 0.25, defaultMass: 2.5,
@@ -153,11 +225,23 @@ export const FRAME_GEOMETRIES: Record<FrameType, FrameGeometry> = {
     motorAngles: [45, 135, 225, 315],
     motorDirections: [1, -1, 1, -1],
     yawFactors: [1, -1, 1, -1],
-    rollFactors: [0.707, -0.707, -0.707, 0.707],
-    pitchFactors: [0.5, 0.5, -0.5, -0.5],
+    rollFactors: [0.707, 0.707, -0.707, -0.707],
+    pitchFactors: [0.5, -0.5, -0.5, 0.5],
     thrustFactors: [1, 1, 1, 1],
     defaultArmLength: 0.3, defaultMass: 3.0,
     description: "H-frame quadcopter with elongated body",
+  },
+  // A regular pentagon (the app's default 5-motor scripting-matrix geometry, shared/airframe.ts).
+  penta: {
+    frameType: "penta", label: "Pentacopter", motorCount: 5,
+    motorAngles: [0, 72, 144, 216, 288],
+    motorDirections: [1, -1, 1, -1, 1],
+    yawFactors: [1, -1, 1, -1, 1],
+    rollFactors: [0, 0.951, 0.588, -0.588, -0.951],
+    pitchFactors: [1, 0.309, -0.809, -0.809, 0.309],
+    thrustFactors: [1, 1, 1, 1, 1],
+    defaultArmLength: 0.3, defaultMass: 3.0,
+    description: "Five motors; no built-in ArduPilot class, flown as a scripting motor matrix",
   },
   hex_x: {
     frameType: "hex_x", label: "Hexacopter X", motorCount: 6,
@@ -252,8 +336,8 @@ export const FRAME_GEOMETRIES: Record<FrameType, FrameGeometry> = {
     motorAngles: [45, 45, 135, 135, 225, 225, 315, 315],
     motorDirections: [1, -1, -1, 1, 1, -1, -1, 1],
     yawFactors: [1, -1, -1, 1, 1, -1, -1, 1],
-    rollFactors: [0.707, 0.707, -0.707, -0.707, -0.707, -0.707, 0.707, 0.707],
-    pitchFactors: [0.707, 0.707, 0.707, 0.707, -0.707, -0.707, -0.707, -0.707],
+    rollFactors: [0.707, 0.707, 0.707, 0.707, -0.707, -0.707, -0.707, -0.707],
+    pitchFactors: [0.707, 0.707, -0.707, -0.707, -0.707, -0.707, 0.707, 0.707],
     thrustFactors: [1, 0.9, 1, 0.9, 1, 0.9, 1, 0.9],
     defaultArmLength: 0.25, defaultMass: 4.5,
     description: "Coaxial quad — 4 arms, 8 motors stacked for compactness",
@@ -273,6 +357,12 @@ const DEFAULT_QUAD_PARAMS: QuadrotorParams = {
   thrustCoeff: 1.0e-5,
   torqueCoeff: 1.0e-7,
 };
+
+/** Wrap an angle in radians to [-pi, pi). */
+export function wrapPi(a: number): number {
+  const twoPi = 2 * Math.PI;
+  return ((((a + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -298,128 +388,45 @@ function vecAdd(a: number[], b: number[]): number[] {
   return a.map((v, i) => v + (b[i] ?? 0));
 }
 
+/**
+ * MATH-D1..D4: thin adapter over the shared NavEstimator (see
+ * shared/navEstimator.ts for the model). The previous 15-state "EKF" fused GPS
+ * degrees into metres, never removed gravity or rotated the accelerometer,
+ * compared accelerations with velocities and rates with angles, and had no
+ * F·P·Fᵀ propagation. Sensor biases are not estimated; they are reported as 0.
+ */
 class ExtendedKalmanFilter {
-  private stateSize = 15;
-  private x: number[];
-  private P: number[][];
-  private Q: number[][];
-  private R_gps: number[][];
-  private R_baro: number[];
-  private R_imu: number[];
-  private lastUpdateTime: number;
-
-  constructor() {
-    this.x = new Array(this.stateSize).fill(0);
-    this.P = this.identity(this.stateSize, 1.0);
-    this.Q = this.identity(this.stateSize, 0.01);
-    this.R_gps = this.identity(3, 2.5);
-    this.R_baro = [0.5];
-    this.R_imu = [0.02, 0.02, 0.02, 0.005, 0.005, 0.005];
-    this.lastUpdateTime = Date.now();
-
-    this.Q[0][0] = 0.001; this.Q[1][1] = 0.001; this.Q[2][2] = 0.001;
-    this.Q[3][3] = 0.01; this.Q[4][4] = 0.01; this.Q[5][5] = 0.01;
-    this.Q[6][6] = 0.005; this.Q[7][7] = 0.005; this.Q[8][8] = 0.005;
-    this.Q[9][9] = 0.0001; this.Q[10][10] = 0.0001; this.Q[11][11] = 0.0001;
-    this.Q[12][12] = 0.0001; this.Q[13][13] = 0.0001; this.Q[14][14] = 0.0001;
-  }
-
-  private identity(n: number, scale: number): number[][] {
-    return Array.from({ length: n }, (_, i) =>
-      Array.from({ length: n }, (_, j) => (i === j ? scale : 0))
-    );
-  }
+  private nav = new NavEstimator();
+  private lastUpdateTime = Date.now();
 
   predict(dt: number, imuAccel: number[], imuGyro: number[]): void {
-    const ax = imuAccel[0] - this.x[9];
-    const ay = imuAccel[1] - this.x[10];
-    const az = imuAccel[2] - this.x[11];
-
-    this.x[0] += this.x[3] * dt + 0.5 * ax * dt * dt;
-    this.x[1] += this.x[4] * dt + 0.5 * ay * dt * dt;
-    this.x[2] += this.x[5] * dt + 0.5 * az * dt * dt;
-
-    this.x[3] += ax * dt;
-    this.x[4] += ay * dt;
-    this.x[5] += az * dt;
-
-    const gx = imuGyro[0] - this.x[12];
-    const gy = imuGyro[1] - this.x[13];
-    const gz = imuGyro[2] - this.x[14];
-    this.x[6] += gx * dt;
-    this.x[7] += gy * dt;
-    this.x[8] += gz * dt;
-
-    for (let i = 0; i < this.stateSize; i++) {
-      this.P[i][i] += this.Q[i][i] * dt;
-    }
+    this.nav.predict(dt, imuAccel, imuGyro);
   }
 
   updateGPS(lat: number, lng: number, alt: number, hdop: number): void {
-    const R_scale = Math.max(1, hdop);
-    const pos = [lat, lng, alt];
-    for (let i = 0; i < 3; i++) {
-      const innovation = pos[i] - this.x[i];
-      const S = this.P[i][i] + this.R_gps[i][i] * R_scale;
-      const K = this.P[i][i] / Math.max(S, 1e-10);
-      this.x[i] += K * innovation;
-      this.P[i][i] *= (1 - K);
-    }
+    this.nav.updateGps(lat, lng, Number.isFinite(alt) ? alt : null, hdop);
   }
 
   updateBarometer(altitude: number): void {
-    const innovation = altitude - this.x[2];
-    const S = this.P[2][2] + this.R_baro[0];
-    const K = this.P[2][2] / Math.max(S, 1e-10);
-    this.x[2] += K * innovation;
-    this.x[5] += K * 0.3 * innovation;
-    this.P[2][2] *= (1 - K);
-  }
-
-  updateIMU(accel: number[], gyro: number[]): void {
-    for (let i = 0; i < 3; i++) {
-      const innovation = accel[i] - (this.x[3 + i] + this.x[9 + i]);
-      const S = this.P[3 + i][3 + i] + this.R_imu[i];
-      const K = this.P[3 + i][3 + i] / Math.max(S, 1e-10);
-      this.x[3 + i] += K * innovation;
-      this.P[3 + i][3 + i] *= (1 - K);
-    }
-    for (let i = 0; i < 3; i++) {
-      const innovation = gyro[i] - (this.x[6 + i] + this.x[12 + i]);
-      const S = this.P[6 + i][6 + i] + this.R_imu[3 + i];
-      const K = this.P[6 + i][6 + i] / Math.max(S, 1e-10);
-      this.x[6 + i] += K * innovation;
-      this.P[6 + i][6 + i] *= (1 - K);
-    }
+    this.nav.updateBaro(altitude);
   }
 
   updateRangefinder(distance: number): void {
-    const cosRoll = Math.cos(this.x[6]);
-    const cosPitch = Math.cos(this.x[7]);
-    const projectedAlt = distance * cosRoll * cosPitch;
-    const innovation = projectedAlt - this.x[2];
-    const R = 0.1;
-    const S = this.P[2][2] + R;
-    const K = this.P[2][2] / Math.max(S, 1e-10);
-    this.x[2] += K * innovation;
-    this.P[2][2] *= (1 - K);
+    this.nav.updateRangefinder(distance);
   }
 
   getState(): KalmanState {
-    const posUncertainty = Math.sqrt(this.P[0][0] + this.P[1][1] + this.P[2][2]);
-    const velUncertainty = Math.sqrt(this.P[3][3] + this.P[4][4] + this.P[5][5]);
-    const attUncertainty = Math.sqrt(this.P[6][6] + this.P[7][7] + this.P[8][8]);
+    const s = this.nav.getState();
     return {
-      estimatedPosition: { x: this.x[0], y: this.x[1], z: this.x[2] },
-      estimatedVelocity: { x: this.x[3], y: this.x[4], z: this.x[5] },
-      estimatedAttitude: { roll: this.x[6], pitch: this.x[7], yaw: this.x[8] },
-      estimatedBias: {
-        ax: this.x[9], ay: this.x[10], az: this.x[11],
-        gx: this.x[12], gy: this.x[13], gz: this.x[14],
-      },
-      positionUncertainty: posUncertainty,
-      velocityUncertainty: velUncertainty,
-      attitudeUncertainty: attUncertainty,
+      estimatedPosition: { x: s.position.north, y: s.position.east, z: s.position.up },
+      estimatedVelocity: { x: s.velocity.north, y: s.velocity.east, z: s.velocity.up },
+      estimatedAttitude: { ...s.attitude },
+      estimatedBias: { ax: 0, ay: 0, az: 0, gx: 0, gy: 0, gz: 0 },
+      positionUncertainty: s.positionUncertainty,
+      velocityUncertainty: s.velocityUncertainty,
+      attitudeUncertainty: s.attitudeUncertainty,
+      origin: s.origin,
+      heightAboveGround: s.heightAboveGround,
     };
   }
 
@@ -562,13 +569,9 @@ class MLDisturbancePredictor {
         return e * (1 - t * t) * 5.0;
       });
 
-      for (let i = 0; i < this.outputSize; i++) {
-        for (let j = 0; j < this.hiddenSize2; j++) {
-          dp.outputWeights[i][j] -= this.learningRate * dOutput[i] * h2[j];
-        }
-        dp.biases.output[i] -= this.learningRate * dOutput[i];
-      }
-
+      // MATH-D17: back-propagate through the weights used in the forward pass.
+      // All deltas are computed first; only then are the weights updated (the old
+      // code updated outputWeights before using them to compute dH2, etc.).
       const dH2 = new Array(this.hiddenSize2).fill(0);
       for (let j = 0; j < this.hiddenSize2; j++) {
         for (let i = 0; i < this.outputSize; i++) {
@@ -576,14 +579,6 @@ class MLDisturbancePredictor {
         }
         dH2[j] *= h2Raw[j] > 0 ? 1 : 0;
       }
-
-      for (let i = 0; i < this.hiddenSize2; i++) {
-        for (let j = 0; j < this.hiddenSize1; j++) {
-          dp.hiddenWeights[i][j] -= this.learningRate * dH2[i] * h1[j];
-        }
-        dp.biases.hidden2[i] -= this.learningRate * dH2[i];
-      }
-
       const dH1 = new Array(this.hiddenSize1).fill(0);
       for (let j = 0; j < this.hiddenSize1; j++) {
         for (let i = 0; i < this.hiddenSize2; i++) {
@@ -592,6 +587,18 @@ class MLDisturbancePredictor {
         dH1[j] *= h1Raw[j] > 0 ? 1 : 0;
       }
 
+      for (let i = 0; i < this.outputSize; i++) {
+        for (let j = 0; j < this.hiddenSize2; j++) {
+          dp.outputWeights[i][j] -= this.learningRate * dOutput[i] * h2[j];
+        }
+        dp.biases.output[i] -= this.learningRate * dOutput[i];
+      }
+      for (let i = 0; i < this.hiddenSize2; i++) {
+        for (let j = 0; j < this.hiddenSize1; j++) {
+          dp.hiddenWeights[i][j] -= this.learningRate * dH2[i] * h1[j];
+        }
+        dp.biases.hidden2[i] -= this.learningRate * dH2[i];
+      }
       for (let i = 0; i < this.hiddenSize1; i++) {
         for (let j = 0; j < this.inputSize; j++) {
           dp.inputWeights[i][j] -= this.learningRate * dH1[i] * (input[j] ?? 0);
@@ -671,7 +678,9 @@ class QuadrotorDynamics {
   private params: QuadrotorParams;
 
   constructor(params: QuadrotorParams = DEFAULT_QUAD_PARAMS) {
-    this.params = params;
+    // A copy: setParams() assigns into this object, and an engine built without
+    // params used to write into DEFAULT_QUAD_PARAMS, changing every later engine.
+    this.params = { ...params };
   }
 
   computeThrust(motorRpms: number[]): number {
@@ -704,13 +713,19 @@ class QuadrotorDynamics {
       return { x: tauX, y: tauY, z: tauZ };
     }
 
-    while (thrusts.length < 4) thrusts.push(0);
-    while (reactiveTorques.length < 4) reactiveTorques.push(0);
-    const tauX = L * (thrusts[1] - thrusts[3]);
-    const tauY = L * (thrusts[0] - thrusts[2]);
-    const tauZ = reactiveTorques[0] - reactiveTorques[1] + reactiveTorques[2] - reactiveTorques[3];
-
-    return { x: tauX, y: tauY, z: tauZ };
+    // No table for this count: motors evenly spaced from the nose, alternating
+    // spin. For 4 motors this is exactly the quad_plus table. It used to pad
+    // to 4 motors and drop any beyond the fourth.
+    const n = thrusts.length;
+    let tauX = 0, tauY = 0, tauZ = 0;
+    for (let i = 0; i < n; i++) {
+      const a = (2 * Math.PI * i) / n;
+      tauX += L * Math.sin(a) * thrusts[i];
+      tauY += L * Math.cos(a) * thrusts[i];
+      tauZ += (i % 2 === 0 ? 1 : -1) * reactiveTorques[i];
+    }
+    const clean = (v: number) => (Math.abs(v) < 1e-9 ? 0 : v);
+    return { x: clean(tauX), y: clean(tauY), z: clean(tauZ) };
   }
 
   computeDrag(velocity: { x: number; y: number; z: number }, wind: { x: number; y: number; z: number }, airDensity: number): { x: number; y: number; z: number } {
@@ -727,14 +742,14 @@ class QuadrotorDynamics {
 
   computePayloadEffect(payload: PayloadState): { forceOffset: { x: number; y: number; z: number }; torqueOffset: { x: number; y: number; z: number } } {
     const effectiveMass = payload.mass * (1 - payload.releaseProgress);
-    const forceOffset = {
-      x: -effectiveMass * GRAVITY * Math.sin(Math.atan2(payload.cgOffset.x, 1)),
-      y: -effectiveMass * GRAVITY * Math.sin(Math.atan2(payload.cgOffset.y, 1)),
-      z: -effectiveMass * GRAVITY,
-    };
+    // MATH-D7: the payload's weight is already in totalMass (getDynamicsSnapshot),
+    // and a CG offset produces a torque, not a net force. No extra force term.
+    const forceOffset = { x: 0, y: 0, z: 0 };
+    // MATH-D8: torque = r x F with F = (0, 0, -m g) in this z-up force frame:
+    // (y*(-mg) - 0, 0 - x*(-mg), 0) = (-m g y, +m g x, 0).
     const torqueOffset = {
-      x: effectiveMass * GRAVITY * payload.cgOffset.y,
-      y: -effectiveMass * GRAVITY * payload.cgOffset.x,
+      x: -effectiveMass * GRAVITY * payload.cgOffset.y,
+      y: effectiveMass * GRAVITY * payload.cgOffset.x,
       z: 0,
     };
     return { forceOffset, torqueOffset };
@@ -765,15 +780,19 @@ class QuadrotorDynamics {
     const rainDrag = this.computeRainDrag(rainIntensity, state.velocity);
     const gravityForce = totalMass * GRAVITY;
     const payloadEffect = this.computePayloadEffect(payload);
-    const torques = this.computeTorques(state.motorRpms);
+    const torques = this.computeTorques(state.motorRpms, frameGeometryFor(this.params));
 
     const cosR = Math.cos(state.attitude.roll);
     const sinR = Math.sin(state.attitude.roll);
     const cosP = Math.cos(state.attitude.pitch);
     const sinP = Math.sin(state.attitude.pitch);
 
-    const thrustX = -totalThrust * sinP;
-    const thrustY = totalThrust * sinR * cosP;
+    // MATH-D9: world-frame thrust = R_zyx(yaw, pitch, roll) * [0, 0, T]
+    // (third column of the aerospace ZYX rotation matrix).
+    const cosY = Math.cos(state.attitude.yaw || 0);
+    const sinY = Math.sin(state.attitude.yaw || 0);
+    const thrustX = totalThrust * (cosY * sinP * cosR + sinY * sinR);
+    const thrustY = totalThrust * (sinY * sinP * cosR - cosY * sinR);
     const thrustZ = totalThrust * cosR * cosP;
 
     const netForce = {
@@ -792,8 +811,16 @@ class QuadrotorDynamics {
 
     const motorPower = state.motorRpms.reduce((sum, rpm) => {
       const omega = (rpm * 2 * Math.PI) / 60;
-      return sum + this.params.torqueCoeff * omega * omega * omega * 0.001;
+      // MATH-D11: shaft power P = tau * omega = k_q * omega^3 [W]; the old *0.001 under-reported by 1000x.
+      return sum + this.params.torqueCoeff * omega * omega * omega;
     }, 0);
+
+    const disturbanceForce = {
+      x: dragForce.x + rainDrag.x + payloadEffect.forceOffset.x,
+      y: dragForce.y + rainDrag.y + payloadEffect.forceOffset.y,
+      z: dragForce.z + rainDrag.z + payloadEffect.forceOffset.z,
+    };
+    const disturbanceTorque = { ...payloadEffect.torqueOffset };
 
     return {
       totalThrust,
@@ -801,13 +828,23 @@ class QuadrotorDynamics {
       gravityForce,
       netForce,
       netTorque,
+      disturbanceForce,
+      disturbanceTorque,
       thrustToWeightRatio,
       powerConsumption: motorPower,
     };
   }
 
   getParams(): QuadrotorParams { return { ...this.params }; }
-  setParams(p: Partial<QuadrotorParams>) { Object.assign(this.params, p); }
+  setParams(p: Partial<QuadrotorParams>) {
+    const frameType = (p as any)?.frameType;
+    if (frameType !== undefined && !(frameType in FRAME_GEOMETRIES)) throw new RangeError("params.frameType is not a known frame");
+    const { frameType: _f, ...numeric } = (p ?? {}) as Partial<QuadrotorParams>;
+    const candidate = mergeKnownState({ ...this.params }, numeric, "params", (k, v) =>
+      k === "motorCount" ? Number.isInteger(v) && v >= 1 && v <= 16 : v > 0);
+    if (frameType !== undefined) candidate.frameType = frameType;
+    Object.assign(this.params, candidate);
+  }
 }
 
 class CameraGroundDistanceEstimator {
@@ -842,9 +879,11 @@ class CameraGroundDistanceEstimator {
       return { distance: -1, confidence: 0, method: "none" };
     }
 
+    // MATH-D13: the pinhole estimate is a slant range along the camera axis;
+    // height above ground is slant * cos(roll) * cos(pitch) (as the rangefinder path does).
     const cosCorrection = Math.cos(attitude.roll) * Math.cos(attitude.pitch);
     if (cosCorrection > 0.1) {
-      distance /= cosCorrection;
+      distance *= cosCorrection;
     }
 
     distance = clamp(distance, 0.1, 500);
@@ -894,7 +933,7 @@ export class FlightDynamicsEngine {
       velocity: { x: 0, y: 0, z: 0 },
       attitude: { roll: 0, pitch: 0, yaw: 0 },
       angularRate: { p: 0, q: 0, r: 0 },
-      motorRpms: [0, 0, 0, 0],
+      motorRpms: new Array(this.dynamics.getParams().motorCount).fill(0),
       timestamp: Date.now(),
     };
 
@@ -919,11 +958,23 @@ export class FlightDynamicsEngine {
   }
 
   updateSensors(sensors: Partial<SensorReadings>, dt: number): void {
+    // MATH-D5: a non-positive or absurd dt drives the covariance negative and
+    // the uncertainties to NaN. Reject the frame instead of corrupting state.
+    if (!Number.isFinite(dt) || dt <= 0 || dt > 1) {
+      throw new RangeError("dt must be a finite number in (0, 1] seconds");
+    }
+    const imu = sensors.imu;
+    const imuValid =
+      !!imu &&
+      [imu.accelX, imu.accelY, imu.accelZ, imu.gyroX, imu.gyroY, imu.gyroZ].every((v) => Number.isFinite(v));
+    if (imu && !imuValid) {
+      // MATH-D6: a partial IMU frame would poison the filter state with NaN.
+      throw new RangeError("imu frame must include finite accelX/Y/Z and gyroX/Y/Z");
+    }
     if (sensors.imu) {
       const accel = [sensors.imu.accelX, sensors.imu.accelY, sensors.imu.accelZ];
       const gyro = [sensors.imu.gyroX, sensors.imu.gyroY, sensors.imu.gyroZ];
       this.kalman.predict(dt, accel, gyro);
-      this.kalman.updateIMU(accel, gyro);
       this.vehicleState.angularRate = { p: sensors.imu.gyroX, q: sensors.imu.gyroY, r: sensors.imu.gyroZ };
     }
 
@@ -933,9 +984,14 @@ export class FlightDynamicsEngine {
 
     if (sensors.barometer) {
       this.kalman.updateBarometer(sensors.barometer.altitude);
-      this.environment.pressure = sensors.barometer.pressure;
-      this.environment.temperature = sensors.barometer.temperature;
-      this.environment.airDensity = (sensors.barometer.pressure * 100) / (287.05 * (sensors.barometer.temperature + 273.15));
+      // MATH-D6: only derive density (ideal gas, hPa & degC) from a complete, physical reading.
+      const pHpa = Number(sensors.barometer.pressure);
+      const tC = Number(sensors.barometer.temperature);
+      if (Number.isFinite(pHpa) && pHpa > 0) this.environment.pressure = pHpa;
+      if (Number.isFinite(tC) && tC > -100 && tC < 100) this.environment.temperature = tC;
+      if (Number.isFinite(pHpa) && pHpa > 0 && Number.isFinite(tC) && tC > -100 && tC < 100) {
+        this.environment.airDensity = (pHpa * 100) / (287.05 * (tC + 273.15));
+      }
     }
 
     if (sensors.rangefinder?.valid) {
@@ -950,15 +1006,20 @@ export class FlightDynamicsEngine {
   }
 
   updateEnvironment(env: Partial<EnvironmentState>): void {
-    Object.assign(this.environment, env);
+    mergeKnownState(this.environment, env, "environment", (k, v) =>
+      k === "airDensity" ? v > 0 && v < 5 : k === "humidity" ? v >= 0 && v <= 100 : ["windGusts", "turbulenceIntensity", "rainIntensity", "pressure"].includes(k) ? v >= 0 : true);
     this.windModel.update(this.environment);
   }
 
   updatePayload(payload: Partial<PayloadState>): void {
-    Object.assign(this.payload, payload);
+    mergeKnownState(this.payload, payload, "payload", (k, v) =>
+      k === "mass" ? v >= 0 && v < 1000 : k === "releaseProgress" ? v >= 0 && v <= 1 : true);
   }
 
   updateMotorRpms(rpms: number[]): void {
+    if (!rpms.every((r) => typeof r === "number" && Number.isFinite(r) && r >= 0 && r < 200_000)) {
+      throw new RangeError("rpms must be finite, non-negative numbers");
+    }
     this.vehicleState.motorRpms = rpms.slice(0, this.dynamics.getParams().motorCount);
   }
 
@@ -995,7 +1056,8 @@ export class FlightDynamicsEngine {
 
     const rollError = targetAttitude.roll - att.roll;
     const pitchError = targetAttitude.pitch - att.pitch;
-    const yawError = targetAttitude.yaw - att.yaw;
+    // MATH-D14: wrap yaw error to [-pi, pi) so 3.13 vs -3.13 rad is -0.023 rad, not 6.26.
+    const yawError = wrapPi(targetAttitude.yaw - att.yaw);
     const altError = targetAltitude - pos.z;
 
     const baseGains = { kp: 0.22, ki: 0.06, kd: 0.11 };
@@ -1026,10 +1088,12 @@ export class FlightDynamicsEngine {
       z: prediction.disturbance[2] ?? 0,
     };
 
+    // MATH-D12: aerodynamic drag is quadratic, F = 1/2 rho Cd A w|w| (N), on every axis.
+    const qDrag = 0.5 * this.environment.airDensity * this.dynamics.getParams().dragArea * DRAG_COEFF;
     const windComp = {
-      x: -wind.x * 0.5 * this.environment.airDensity * this.dynamics.getParams().dragArea * DRAG_COEFF,
-      y: -wind.y * 0.5 * this.environment.airDensity * this.dynamics.getParams().dragArea * DRAG_COEFF,
-      z: -wind.z * 0.3 * this.environment.airDensity * this.dynamics.getParams().dragArea * DRAG_COEFF,
+      x: -qDrag * wind.x * Math.abs(wind.x),
+      y: -qDrag * wind.y * Math.abs(wind.y),
+      z: -qDrag * wind.z * Math.abs(wind.z),
     };
 
     const payloadEffect = this.dynamics.computePayloadEffect(this.payload);
@@ -1041,12 +1105,19 @@ export class FlightDynamicsEngine {
       thrust: clamp(this.payload.mass * (1 - this.payload.releaseProgress) * GRAVITY / Math.max(this.dynamics.getParams().maxThrust, 0.1) * 100, -30, 30),
     };
 
+    // Mix through the frame's own roll/pitch factors, scaled so the largest is
+    // +-0.5 (for quad_x this is the previous fixed rule). The old rule indexed
+    // motors 0-3 only, so a 3-motor frame got half a mix and motors 5-8 none.
+    const mixGeom = frameGeometryFor(this.dynamics.getParams());
+    const mixN = this.vehicleState.motorRpms.length;
+    const rollF = mixGeom && mixGeom.motorCount === mixN ? mixGeom.rollFactors : Array.from({ length: mixN }, (_, i) => Math.sin((2 * Math.PI * i) / mixN));
+    const pitchF = mixGeom && mixGeom.motorCount === mixN ? mixGeom.pitchFactors : Array.from({ length: mixN }, (_, i) => Math.cos((2 * Math.PI * i) / mixN));
+    const rollMax = Math.max(1e-6, ...rollF.map(Math.abs));
+    const pitchMax = Math.max(1e-6, ...pitchF.map(Math.abs));
     const thrustCorrs = this.vehicleState.motorRpms.map((_, i) => {
       let corr = throttleCorr;
-      if (i === 0 || i === 1) corr += rollCorr * 0.5;
-      if (i === 2 || i === 3) corr -= rollCorr * 0.5;
-      if (i === 0 || i === 3) corr += pitchCorr * 0.5;
-      if (i === 1 || i === 2) corr -= pitchCorr * 0.5;
+      corr += rollCorr * 0.5 * (rollF[i] / rollMax);
+      corr += pitchCorr * 0.5 * (pitchF[i] / pitchMax);
       corr += mlBlend * (predictedDist.z * 0.2);
       return clamp(corr, -20, 20);
     });
@@ -1063,16 +1134,19 @@ export class FlightDynamicsEngine {
     }
 
     if (this.tickCount % this.trainingInterval === 0) {
+      // MATH-D17: learn the external disturbance, not the total acceleration
+      // (which included thrust and -g, so the target was dominated by gravity).
       const actualDisturbance = [
-        dynamicsSnap.netForce.x / Math.max(totalMass, 0.1),
-        dynamicsSnap.netForce.y / Math.max(totalMass, 0.1),
-        dynamicsSnap.netForce.z / Math.max(totalMass, 0.1),
-        dynamicsSnap.netTorque.x,
-        dynamicsSnap.netTorque.y,
-        dynamicsSnap.netTorque.z,
+        dynamicsSnap.disturbanceForce.x / Math.max(totalMass, 0.1),
+        dynamicsSnap.disturbanceForce.y / Math.max(totalMass, 0.1),
+        dynamicsSnap.disturbanceForce.z / Math.max(totalMass, 0.1),
+        dynamicsSnap.disturbanceTorque.x,
+        dynamicsSnap.disturbanceTorque.y,
+        dynamicsSnap.disturbanceTorque.z,
       ];
       this.mlPredictor.addTrainingSample(features, actualDisturbance);
-      this.mlPredictor.trainStep();
+      const step = this.mlPredictor.trainStep();
+      if (step.loss >= 0 && Number.isFinite(step.loss)) this.lastTrainingLoss = step.loss;
     }
 
     const output: StabilizationOutput = {

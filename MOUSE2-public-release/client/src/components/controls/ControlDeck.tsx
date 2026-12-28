@@ -10,17 +10,11 @@ import { flightSessionsApi, commandsApi } from "@/lib/api";
 import { queryClient } from "@/lib/queryClient";
 import { dispatchBackendCommand } from "@/lib/commandService";
 import {
-  DEFAULT_GAMEPAD_MAPPING,
-  GAMEPAD_MAPPING_STORAGE_KEY,
-  normalizeMapping,
-  type GamepadMapping,
-} from "@shared/gamepadMapping";
-
-interface BaseLocation {
-  lat: number;
-  lng: number;
-  name: string;
-}
+  DEFAULT_GAMEPAD_INPUT_CONFIG,
+  GAMEPAD_ACTIVITY_EVENT,
+  readGamepadInputConfig,
+  type GamepadInputConfig,
+} from "./GamepadController";
 
 interface CustomWidget {
   id: string;
@@ -36,7 +30,7 @@ interface ControlDeckProps {
 }
 
 export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
-  const { hasPermission, isLoggedIn, getRole } = usePermissions();
+  const { hasPermission, isLoggedIn } = usePermissions();
   const { selectedDrone } = useAppState();
   
   const canArmDisarm = hasPermission('arm_disarm');
@@ -46,32 +40,21 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
   const [isArmed, setIsArmed] = useState(false);
   const [gripperOpen, setGripperOpen] = useState(false);
   const [gripperLoading, setGripperLoading] = useState(false);
-  const [baseLocation, setBaseLocation] = useState<BaseLocation | null>(null);
   const [isReturning, setIsReturning] = useState(false);
   const [customWidgets, setCustomWidgets] = useState<CustomWidget[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-  const [inputConfig, setInputConfig] = useState<{ gamepadDevice: string; joystickDeadzone: string }>({
-    gamepadDevice: "none",
-    joystickDeadzone: "5",
-  });
+  const [inputConfig, setInputConfig] = useState<GamepadInputConfig>(DEFAULT_GAMEPAD_INPUT_CONFIG);
   const supportsTakeoff = true;
   const flightStartTime = useRef<Date | null>(null);
   const maxAltitudeRef = useRef<number>(0);
   const totalDistanceRef = useRef<number>(0);
   const lastPositionRef = useRef<{lat: number, lng: number} | null>(null);
-  // Per-action cooldown (ms epoch when next press is allowed). A global busy
-  // gate would cause a critical button (e.g. emergency stop) to be silently
-  // dropped if it was pressed during another action's cooldown — which is
-  // unsafe. Each action has its own cooldown, and emergency_stop bypasses
-  // all cooldowns.
-  const actionCooldownRef = useRef<Record<string, number>>({});
-  const buttonLatchRef = useRef<Record<string, boolean>>({});
+  // Pad status badge only. The gamepad itself is read by GamepadController,
+  // which is mounted on every tab (this deck only renders on the Map tab).
   const [gamepadName, setGamepadName] = useState<string | null>(null);
   const [gamepadActive, setGamepadActive] = useState(false);
   const gamepadActiveTimerRef = useRef<number | null>(null);
-  const lastManualControlErrorRef = useRef(0);
-  const [gamepadMapping, setGamepadMapping] = useState<GamepadMapping>(DEFAULT_GAMEPAD_MAPPING);
   const [leaseHeldBy, setLeaseHeldBy] = useState<string | null>(null);
   const [hasLease, setHasLease] = useState<boolean>(true);
 
@@ -218,6 +201,17 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
     return () => window.removeEventListener("arm-state-changed" as any, onArmState);
   }, []);
 
+  // Follow gripper commands acknowledged elsewhere (the gamepad, the payload
+  // panel) so GRAB/RELEASE shows the state the gripper was last sent.
+  useEffect(() => {
+    const onCommandAck = (e: CustomEvent<{ commandType?: string }>) => {
+      if (e.detail?.commandType === "gripper_open") setGripperOpen(true);
+      else if (e.detail?.commandType === "gripper_close") setGripperOpen(false);
+    };
+    window.addEventListener("command-acked" as any, onCommandAck);
+    return () => window.removeEventListener("command-acked" as any, onCommandAck);
+  }, []);
+
   // Poll command lease status when a drone with connection is selected
   useEffect(() => {
     const connectionString = String(selectedDrone?.connectionString || "").trim();
@@ -242,17 +236,8 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
 
   useEffect(() => {
     const loadInputConfig = () => {
-      const raw = localStorage.getItem("mouse_input_settings");
-      if (!raw) return;
-      try {
-        const parsed = JSON.parse(raw);
-        setInputConfig({
-          gamepadDevice: String(parsed?.gamepadDevice || "none"),
-          joystickDeadzone: String(parsed?.joystickDeadzone || "5"),
-        });
-      } catch {
-        // ignore parse errors
-      }
+      const next = readGamepadInputConfig();
+      if (next) setInputConfig(next);
     };
     loadInputConfig();
     window.addEventListener("input-settings-changed" as any, loadInputConfig);
@@ -277,171 +262,19 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
     };
   }, []);
 
-  // Load custom gamepad mapping from localStorage (synced via centralConfig
-  // bridge). Critical actions always have a default fallback.
+  // "Pad: live" while GamepadController reports stick or button input.
   useEffect(() => {
-    const load = () => {
-      try {
-        const raw = localStorage.getItem(GAMEPAD_MAPPING_STORAGE_KEY);
-        setGamepadMapping(normalizeMapping(raw ? JSON.parse(raw) : null));
-      } catch {
-        setGamepadMapping(DEFAULT_GAMEPAD_MAPPING);
-      }
-    };
-    load();
-    window.addEventListener("gamepad-mapping-changed" as any, load);
-    return () => window.removeEventListener("gamepad-mapping-changed" as any, load);
-  }, []);
-
-  useEffect(() => {
-    if (inputConfig.gamepadDevice === "none") return;
-    const deadzone = Math.max(0, Math.min(0.25, Number(inputConfig.joystickDeadzone || "5") / 100));
-    const applyDeadzone = (v: number) => (Math.abs(v) < deadzone ? 0 : v);
-    const markActive = () => {
+    const onActivity = () => {
       setGamepadActive(true);
       if (gamepadActiveTimerRef.current) window.clearTimeout(gamepadActiveTimerRef.current);
       gamepadActiveTimerRef.current = window.setTimeout(() => setGamepadActive(false), 600);
     };
-
-    const isPressed = (gp: Gamepad, actionId: keyof GamepadMapping): boolean => {
-      const b = gamepadMapping[actionId];
-      if (!b || b.kind !== "button") return false;
-      return Boolean(gp.buttons?.[b.index]?.pressed);
+    window.addEventListener(GAMEPAD_ACTIVITY_EVENT, onActivity);
+    return () => {
+      window.removeEventListener(GAMEPAD_ACTIVITY_EVENT, onActivity);
+      if (gamepadActiveTimerRef.current) window.clearTimeout(gamepadActiveTimerRef.current);
     };
-    const readAxis = (gp: Gamepad, actionId: keyof GamepadMapping): number => {
-      const b = gamepadMapping[actionId];
-      if (!b || b.kind !== "axis") return 0;
-      const raw = applyDeadzone(gp.axes?.[b.index] ?? 0);
-      // Clamp to [-1, 1] so the downstream MANUAL_CONTROL math never sends
-      // out-of-spec values even if the operator dialled a high scale.
-      const scaled = raw * (b.scale ?? 1);
-      return Math.max(-1, Math.min(1, scaled));
-    };
-
-    const fireEdge = (
-      actionId: string,
-      pressed: boolean,
-      handler: () => void,
-      opts: { bypassCooldown?: boolean; cooldownMs?: number } = {},
-    ) => {
-      const wasPressed = buttonLatchRef.current[actionId] === true;
-      // Always update the latch so press/release cycles stay in sync, even
-      // when a press is rejected by the cooldown. Otherwise the operator
-      // would have to release+repress before the action could fire again.
-      const cooldownMs = opts.cooldownMs ?? 250;
-      const now = Date.now();
-      const cooldownUntil = actionCooldownRef.current[actionId] || 0;
-      const inCooldown = !opts.bypassCooldown && now < cooldownUntil;
-      if (pressed && !wasPressed && !inCooldown) {
-        actionCooldownRef.current[actionId] = now + cooldownMs;
-        try {
-          handler();
-        } catch (err) {
-          console.warn(`[ControlDeck] gamepad action ${actionId} threw:`, err);
-        }
-      }
-      buttonLatchRef.current[actionId] = pressed;
-    };
-
-    const timer = window.setInterval(() => {
-      const gamepads = navigator.getGamepads?.();
-      const gp = gamepads?.find(Boolean);
-      if (!gp) return;
-
-      // Surface live axis/button activity for the UI badge.
-      const anyAxis = (gp.axes || []).some((v) => Math.abs(v) > deadzone);
-      const anyBtn = (gp.buttons || []).some((b) => b?.pressed);
-      if (anyAxis || anyBtn) markActive();
-
-      // --- Critical / safety actions (never blocked by isArmed) ---
-      // Emergency stop bypasses ALL cooldowns. It must always be deliverable.
-      fireEdge(
-        "emergency_stop",
-        isPressed(gp, "emergency_stop"),
-        () => {
-          void dispatchCommand("disarm")
-            .then(() => toast.warning("EMERGENCY STOP — disarm sent"))
-            .catch((e) => toast.error(e instanceof Error ? e.message : "Emergency stop failed"));
-        },
-        { bypassCooldown: true, cooldownMs: 0 },
-      );
-      fireEdge("arm_toggle", isPressed(gp, "arm_toggle") && canArmDisarm, () => {
-        const newArmed = !isArmed;
-        void dispatchCommand(newArmed ? "arm" : "disarm")
-          .then(() => toast.info(`Gamepad: ${newArmed ? "arm" : "disarm"} acknowledged`))
-          .catch((e) => toast.error(e instanceof Error ? e.message : "Gamepad arm/disarm failed"));
-      });
-      fireEdge("return_to_home", isPressed(gp, "return_to_home") && canFlightControl, () => {
-        void dispatchCommand("rtl")
-          .then(() => toast.success("Gamepad: RTL sent"))
-          .catch((e) => toast.error(e instanceof Error ? e.message : "RTL failed"));
-      });
-
-      // --- Flight modes & commands (require flight control permission) ---
-      if (canFlightControl) {
-        fireEdge("takeoff", isPressed(gp, "takeoff"), () => {
-          void dispatchCommand("takeoff").catch((e) => toast.error(e instanceof Error ? e.message : "Takeoff failed"));
-        });
-        fireEdge("land", isPressed(gp, "land"), () => {
-          void dispatchCommand("land").catch((e) => toast.error(e instanceof Error ? e.message : "Land failed"));
-        });
-        fireEdge("loiter_mode", isPressed(gp, "loiter_mode"), () => {
-          void dispatchCommand("set_mode", { mode: "LOITER" }).catch(() => {});
-        });
-        fireEdge("stabilize_mode", isPressed(gp, "stabilize_mode"), () => {
-          void dispatchCommand("set_mode", { mode: "STABILIZE" }).catch(() => {});
-        });
-        fireEdge("altitude_hold_mode", isPressed(gp, "altitude_hold_mode"), () => {
-          void dispatchCommand("set_mode", { mode: "ALT_HOLD" }).catch(() => {});
-        });
-      }
-
-      // --- Payload / camera ---
-      fireEdge("gripper_toggle", isPressed(gp, "gripper_toggle"), () => {
-        void dispatchCommand(gripperOpen ? "gripper_close" : "gripper_open").catch(() => {});
-      });
-      fireEdge("camera_snapshot", isPressed(gp, "camera_snapshot"), () => {
-        void dispatchCommand("camera_snapshot").catch(() => {});
-      });
-      fireEdge("record_toggle", isPressed(gp, "record_toggle"), () => {
-        void dispatchCommand("record_toggle").catch(() => {});
-      });
-      fireEdge("gimbal_recenter", isPressed(gp, "gimbal_recenter"), () => {
-        void dispatchCommand("gimbal_recenter").catch(() => {});
-      });
-
-      if (!isArmed || !canFlightControl) return;
-
-      // --- Continuous axes → MAVLink MANUAL_CONTROL ---
-      const rollAxis = readAxis(gp, "axis_roll");
-      const pitchAxis = readAxis(gp, "axis_pitch");
-      const yawAxis = readAxis(gp, "axis_yaw");
-      const throttleAxis = readAxis(gp, "axis_throttle");
-      if (!rollAxis && !pitchAxis && !yawAxis && !throttleAxis) return;
-
-      const connectionString = String(selectedDrone?.connectionString || "").trim();
-      if (!connectionString) return;
-      fetch("/api/mavlink/manual-control", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          connectionString,
-          x: Math.round(rollAxis * 400),
-          y: Math.round(pitchAxis * 400),
-          z: Math.round(500 + throttleAxis * 250),
-          r: Math.round(yawAxis * 400),
-          buttons: 0,
-          durationMs: 200,
-        }),
-      }).catch(() => {
-        const now = Date.now();
-        if (now - lastManualControlErrorRef.current < 10000) return;
-        lastManualControlErrorRef.current = now;
-        toast.error("Manual control connection failed");
-      });
-    }, 140);
-    return () => window.clearInterval(timer);
-  }, [inputConfig, isArmed, canArmDisarm, canFlightControl, dispatchCommand, gamepadMapping, gripperOpen, selectedDrone]);
+  }, []);
 
   // Load custom widgets from localStorage
   useEffect(() => {
@@ -467,28 +300,6 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
     return () => window.removeEventListener('gui-config-changed' as any, handleConfigChange);
   }, []);
 
-  // Load base location from localStorage
-  useEffect(() => {
-    const saved = localStorage.getItem('mouse_base_location');
-    if (saved) {
-      try {
-        setBaseLocation(JSON.parse(saved));
-      } catch {}
-    }
-    
-    // Listen for storage changes (when settings updates base location)
-    const handleStorageChange = () => {
-      const saved = localStorage.getItem('mouse_base_location');
-      if (saved) {
-        try {
-          setBaseLocation(JSON.parse(saved));
-        } catch {}
-      }
-    };
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, []);
-
   const executeWidgetCommand = (widget: CustomWidget) => {
     if (widget.type === "display") return;
     if (widget.command) {
@@ -507,23 +318,22 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
   const displayWidgets = pageWidgets.filter(w => w.type === "display");
   const actionWidgets = pageWidgets.filter(w => w.type !== "display");
 
-  const handleReturnToBase = async () => {
+  // RTL flies back to the home point the autopilot recorded (normally where it
+  // armed). It does not use the base location saved in Settings: that is
+  // never sent to the vehicle, so the button must not claim to go there.
+  const handleReturnToLaunch = async () => {
     if (!canFlightControl) {
       toast.error("You don't have flight control permission");
       return;
     }
-    if (!baseLocation) {
-      toast.error("No base location set. Configure in Settings.");
-      return;
-    }
     if (!isArmed) {
-      toast.error("System must be armed to return to base");
+      toast.error("System must be armed to return to launch");
       return;
     }
     try {
       setIsReturning(true);
       await dispatchCommand("rtl");
-      toast.success(`Returning to base: ${baseLocation.name} (${baseLocation.lat.toFixed(4)}, ${baseLocation.lng.toFixed(4)})`);
+      toast.success("RTL acknowledged: returning to the launch/home point the autopilot recorded");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to send RTL command");
     } finally {
@@ -660,9 +470,10 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
               isReturning && "bg-amber-500/20 border-amber-500 text-amber-500",
               !canFlightControl && "opacity-50 cursor-not-allowed"
             )}
-            disabled={!isArmed || !baseLocation || !canFlightControl || leaseBlocked}
-            onClick={handleReturnToBase}
-            title={!canFlightControl ? "No flight control permission" : (baseLocation ? `Return to: ${baseLocation.name}` : "Configure base in Settings")}
+            disabled={!isArmed || !canFlightControl || leaseBlocked}
+            onClick={handleReturnToLaunch}
+            aria-label="RTL: return to launch point"
+            title={!canFlightControl ? "No flight control permission" : "Return to launch: flies back to the home point the autopilot recorded (normally where it armed), not the base set in Settings"}
             data-testid="button-rtl"
           >
             <Navigation className={cn("h-5 w-5", isReturning && "animate-pulse")} />
@@ -699,18 +510,20 @@ export function ControlDeck({ activeTab = 'map' }: ControlDeckProps) {
             variant="destructive" 
             className={cn(
               "h-full flex flex-col gap-1 bg-destructive text-destructive-foreground hover:bg-destructive/90 p-2",
-              canFlightControl && "animate-pulse",
-              !canFlightControl && "opacity-50 cursor-not-allowed"
+              canArmDisarm && "animate-pulse",
+              !canArmDisarm && "opacity-50 cursor-not-allowed"
             )}
-            disabled={!canFlightControl}
+            // The server checks arm_disarm for abort (it can end a flight), not flight_control.
+            disabled={!canArmDisarm}
+            title={canArmDisarm ? "Abort: switch to the emergency recovery mode (LAND by default)" : "Abort needs the arm/disarm permission"}
             onClick={async () => {
-              if (!canFlightControl) {
-                toast.error("You don't have flight control permission");
+              if (!canArmDisarm) {
+                toast.error("You don't have arm/disarm permission, which abort needs");
                 return;
               }
               try {
                 await dispatchCommand("abort");
-                toast.error("EMERGENCY STOP ACTIVATED - Motors killed!", { duration: 5000 });
+                toast.error("ABORT SENT - vehicle switching to emergency recovery mode (LAND by default)", { duration: 5000 });
               } catch (error) {
                 toast.error(error instanceof Error ? error.message : "Abort command failed");
               }

@@ -26,6 +26,7 @@ A comprehensive ground control station for autonomous drone control with Orange 
 16. [Settings Configuration](#settings-configuration)
 17. [Hardware Configuration](#hardware-configuration)
 18. [Project Structure](#project-structure)
+    - [Testing](#testing)
 19. [Troubleshooting & Common Errors](#troubleshooting--common-errors)
 20. [Dependency Issues](#dependency-issues)
 21. [Firebase Cloud Sync](#firebase-cloud-sync)
@@ -37,7 +38,7 @@ A comprehensive ground control station for autonomous drone control with Orange 
 
 ## Overview
 
-M.O.U.S.E is a deployment-ready ground control station designed for:
+M.O.U.S.E is a ground control station designed for:
 - Emergency response operations
 - Environmental monitoring missions
 - Search and rescue operations
@@ -48,6 +49,12 @@ M.O.U.S.E is a deployment-ready ground control station designed for:
 The system operates in **offline-first mode** using local JSON storage with optional cloud backup to Google Drive/Sheets when internet is available.
 
 ---
+
+> **Status.** The flight paths have been verified in ArduCopter SITL (and partly in PX4 SITL) but **not on real hardware**. Read [AUDIT_PROGRESS.md](AUDIT_PROGRESS.md) and [docs/audit/REMAINING_ISSUES.md](docs/audit/REMAINING_ISSUES.md) before flying.
+
+> **Working on the code?** Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+> **Public release.** This folder is a sanitized copy of the private development repository, last synced on 2026-12-27. It contains no credentials, runtime data (`data/` holds only `.gitkeep`) or Firebase project configuration: `.firebaserc` is not included and `.replit` names no project. To use cloud sync, create your own Firebase project and put its values in `.env` (start from `.env.example`). Default user passwords are generated on first run; see [Default Accounts](#default-accounts).
 
 ## Key Features
 
@@ -354,7 +361,7 @@ This section is the exhaustive functional inventory of the current app surface.
 - `build-standalone.sh`
 - `build-standalone.ps1`
 
-### Complete Backend API Function List (`server/routes.ts`)
+### Complete Backend API Function List (`server/routes/`)
 
 ```text
 delete /api/backlog/:id
@@ -448,6 +455,7 @@ get /api/settings/:category
 get /api/stabilization/frame-geometries
 get /api/stabilization/params
 get /api/stabilization/status
+get /api/stabilization/supervisor/status
 patch /api/backlog/:id/synced
 patch /api/camera-settings
 patch /api/drones/:id
@@ -547,6 +555,8 @@ post /api/stabilization/motors
 post /api/stabilization/params
 post /api/stabilization/payload
 post /api/stabilization/sensors
+post /api/stabilization/supervisor/start
+post /api/stabilization/supervisor/stop
 post /api/sync/google
 post /api/telemetry/record
 post /api/waypoints
@@ -557,7 +567,7 @@ post /api/waypoints
 ## System Requirements
 
 ### Minimum Requirements
-- **Node.js**: v18 or higher (v20 LTS recommended)
+- **Node.js**: 20.19+ or 22.12+ (the build tool, Vite 7, needs one of these)
 - **RAM**: 2GB minimum, 4GB recommended
 - **Storage**: 500MB for application, additional for flight logs/media
 - **Browser**: Chrome, Firefox, Edge, or Safari (latest versions)
@@ -576,7 +586,7 @@ post /api/waypoints
 ## Quick Start
 
 ### Windows
-1. Install [Node.js](https://nodejs.org/) (v18 or later, LTS version)
+1. Install [Node.js](https://nodejs.org/) (20.19+ or 22.12+, LTS version)
 2. Download/clone the M.O.U.S.E folder
 3. Double-click `start-windows.bat`
 4. Browser opens automatically to `http://localhost:5000`
@@ -703,8 +713,8 @@ sudo ./start-pi-onboard.sh
 
 ```bash
 # 1. Clone or download the repository
-git clone https://github.com/your-repo/mouse-gcs.git
-cd mouse-gcs
+git clone https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public.git
+cd MOUSE-FULL-public/MOUSE2-public-release
 
 # 2. Install dependencies
 npm install
@@ -754,7 +764,7 @@ The build scripts will:
 **To deploy the package:**
 1. Copy the archive to target machine
 2. Extract the archive
-3. Install Node.js v18+ if not already installed
+3. Install Node.js 20.19+ (or 22.12+) if not already installed
 4. Run the appropriate start script for your OS
 
 ### Option 4: Creating a Single Executable (Advanced)
@@ -809,8 +819,6 @@ Copy `.env.example` to `.env` and configure:
 ```bash
 cp .env.example .env
 ```
-
-For a clean public-repo onboarding flow, see `FIREBASE_SETUP.md`, `WEB_DEPLOY.md`, and `docs/OPEN_SOURCE_SETUP.md`.
 
 ### Required Variables
 
@@ -946,12 +954,13 @@ For a clean public-repo onboarding flow, see `FIREBASE_SETUP.md`, `WEB_DEPLOY.md
 
 ### Default Accounts
 
-| Username | Password | Role | Notes |
-|----------|----------|------|-------|
-| `admin` | `admin123` | Admin | Change password immediately! |
-| `demo` | `demo123` | Viewer | Demo account for testing |
+On first start, with no accounts yet, the server creates three bootstrap accounts: `admin`, `operator` and `viewer`.
 
-**Important**: Change default passwords after first login!
+- Their passwords are **random**. They are written to `data/bootstrap_credentials.txt` (mode 0600, gitignored), not to the console.
+- To choose them yourself, set `DEFAULT_ADMIN_PASSWORD`, `DEFAULT_OPERATOR_PASSWORD` and `DEFAULT_VIEWER_PASSWORD`, or `AUTH_BOOTSTRAP_USERS_JSON` (see `.env.example`).
+- Well-known weak passwords (such as `admin123`) are refused for new accounts and password resets. If an existing account still uses one, the server logs a security error at startup.
+
+**Important:** sign in with the generated passwords, change them, then delete `data/bootstrap_credentials.txt`.
 
 ### Creating Users (Admin Only)
 
@@ -1196,37 +1205,52 @@ sudo usermod -a -G dialout $USER
 ## Project Structure
 
 ```
-mouse-gcs/
-├── client/                    # React frontend
-│   └── src/
-│       ├── components/        # UI components
-│       │   ├── controls/      # Flight control components
-│       │   ├── layout/        # Page layout (TopBar, Sidebar)
-│       │   ├── map/           # Map components
-│       │   ├── panels/        # Feature panels
-│       │   ├── telemetry/     # Telemetry displays
-│       │   └── ui/            # Reusable UI primitives
-│       ├── hooks/             # React hooks
-│       ├── lib/               # Utilities
-│       └── pages/             # Route pages
-├── server/                    # Express backend
+MOUSE2-app/
+├── client/src/                # React 19 + Vite frontend
+│   ├── components/            # controls, layout, map, panels, telemetry, video, ui (shadcn primitives)
+│   ├── hooks/  lib/  pages/
+├── server/                    # Express backend (TypeScript)
 │   ├── index.ts               # Entry point
-│   ├── routes.ts              # API endpoints
-│   ├── storage.ts             # Local JSON storage
-│   ├── googleAuth.ts          # OAuth handler
-│   ├── googleDrive.ts         # Drive integration
-│   └── googleSheets.ts        # Sheets integration
-├── shared/                    # Shared types
-│   └── schema.ts              # Zod schemas
-├── data/                      # JSON data files (auto-created)
-├── dist/                      # Build output
-├── start-windows.bat          # Windows startup
-├── start-linux.sh             # Linux startup
-├── start-macos.sh             # macOS startup
-├── start-pi-onboard.sh        # Raspberry Pi startup
-├── .env.example               # Environment template
-└── package.json               # Dependencies
+│   ├── routes.ts              # createApp(): middleware, auth gate, registers the route modules
+│   ├── routes/                # ~30 route modules (missions, mavlink*, cloud, admin, ...)
+│   ├── hal/                   # Vehicle adapter, capability table, hardware profiles (docs/audit/HAL.md)
+│   ├── storage.ts             # File-based JSON storage (default)
+│   ├── storage/dbStorage.ts   # SQLite storage (USE_DB=1)
+│   └── authStore.ts, sessionStore.ts, googleAuth.ts, ...
+├── shared/                    # Zod schemas and types shared by client and server
+├── scripts/                   # Onboard/companion Python bridges (pymavlink)
+├── tests/
+│   ├── critical/              # Node test runner suites (npm test)
+│   ├── python/                # Python unit tests (npm run test:python)
+│   └── sitl/                  # ArduPilot / PX4 SITL harness (see tests/sitl/README.md)
+├── electron/                  # Desktop wrapper
+├── docs/                      # Feature docs (FOLLOW, GPS_DENIED, REMOTE_LINK, TELEMETRY_STREAMS)
+│   └── audit/                 # Audit reports; archive/ holds the March 2026 reports
+├── data/                      # Runtime data (JSON / SQLite), created on first start; not in git
+├── script/                    # Build and maintenance tools (build.ts, prune-imports.ts, extract-routes.ts)
+├── AUDIT_PROGRESS.md          # Audit tracker: issue table and how to resume
+├── CHANGELOG.md
+├── CONTRIBUTING.md            # Developer guide: layout, adding routes/panels, rules
+├── .env.example               # Environment template (every option documented)
+└── package.json
 ```
+
+## Testing
+
+Each of these runs without hardware:
+
+| Command | What it runs |
+|---|---|
+| `npx tsc --noEmit` | Type check (client, server, shared) |
+| `npm test` | Server, HAL and security suites in `tests/critical/` (Node test runner) |
+| `npm run test:client` | Client component tests (Vitest, jsdom) |
+| `npm run test:python` | Onboard bridge unit tests (no pymavlink needed) |
+| `npm run test:coverage` | `npm test` with coverage |
+| `npm run check:secrets` | Fails if runtime data, `.env` or a private key is tracked by git |
+
+There is no hosted CI: run these before you push. `npm run check:secrets` fails if runtime data, `.env` or a private key is committed. The SITL tests need a simulator; see `tests/sitl/README.md`.
+
+> If the project sits on an iCloud-synced folder (Desktop/Documents), `node_modules` may be evicted and every `npm`/`tsc` run stalls. Move the project, or keep it downloaded.
 
 ---
 
@@ -1256,7 +1280,7 @@ npm install
 **Error: `node: command not found`**
 - Node.js is not installed
 - Download from https://nodejs.org/
-- Install v18 LTS or higher
+- Install 20.19+ or 22.12+ (LTS)
 
 ### Build Errors
 
@@ -1330,10 +1354,10 @@ NODE_OPTIONS=--max-old-space-size=4096 npm run build
 # Check current version
 node -v
 
-# If below v18, update:
+# If below 20.19 (or 22.0-22.11), update:
 # Using nvm (recommended):
-nvm install 20
-nvm use 20
+nvm install 22
+nvm use 22
 
 # Or download from nodejs.org
 ```
@@ -1482,7 +1506,7 @@ The app now supports centralized Firebase synchronization for cross-operator vis
 ## Web Deployment (Firebase App Hosting)
 
 ### Prerequisites
-1. Your own Firebase project configured.
+1. Your own Firebase project configured (see `FIREBASE_SETUP.md`).
 2. Firebase CLI login:
    ```bash
    npm install -g firebase-tools
@@ -1512,7 +1536,6 @@ This command:
 For full setup details, also see:
 - `FIREBASE_SETUP.md`
 - `WEB_DEPLOY.md`
-- `docs/OPEN_SOURCE_SETUP.md`
 
 ---
 
@@ -1530,7 +1553,7 @@ Equivalent command:
 npm run deploy:web
 ```
 
-Both commands build first and deploy the backend configured in `package.json` by default:
+Both commands build first and deploy the backend named in `package.json` (`my-web-app`; change it to your backend ID) using:
 
 ```bash
 firebase apphosting:rollouts:create my-web-app --git-branch main --force

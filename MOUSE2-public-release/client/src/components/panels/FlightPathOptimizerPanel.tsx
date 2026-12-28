@@ -7,19 +7,16 @@ import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { 
-  Route, 
-  Wind, 
-  Mountain, 
-  Zap, 
-  Clock, 
-  Battery, 
+import {
+  Route,
+  Wind,
+  Mountain,
+  Zap,
+  Clock,
+  Battery,
   AlertTriangle,
   CheckCircle,
   RefreshCw,
-  Play,
-  ArrowRight,
   TrendingUp,
   TrendingDown,
   Thermometer,
@@ -27,13 +24,12 @@ import {
   CloudRain,
   Sun,
   Navigation,
-  MapPin,
   Loader2,
   Lock,
   Shield,
   Target,
   Compass,
-  Upload
+  Upload,
 } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -51,12 +47,6 @@ interface WeatherData {
   visibility: number;
   condition: 'clear' | 'cloudy' | 'rain' | 'storm';
   pressure: number;
-}
-
-interface TerrainPoint {
-  lat: number;
-  lng: number;
-  elevation: number;
 }
 
 interface Waypoint {
@@ -107,8 +97,21 @@ interface Mission {
   waypoints: Waypoint[];
 }
 
-const DEFAULT_LAT = 36.0957;
-const DEFAULT_LNG = -79.4378;
+/** Where to read the weather: the mission's home, else the base location saved in Settings. */
+function weatherLocation(mission: { homeLatitude?: number | null; homeLongitude?: number | null } | null): { lat: number; lng: number; source: string } | null {
+  const ok = (lat: unknown, lng: unknown) =>
+    typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  if (mission && ok(mission.homeLatitude, mission.homeLongitude)) {
+    return { lat: mission.homeLatitude as number, lng: mission.homeLongitude as number, source: "mission home" };
+  }
+  try {
+    const base = JSON.parse(localStorage.getItem("mouse_base_location") || "null");
+    if (base && ok(Number(base.lat), Number(base.lng))) return { lat: Number(base.lat), lng: Number(base.lng), source: "base location" };
+  } catch {
+    // no usable base location
+  }
+  return null;
+}
 
 export function FlightPathOptimizerPanel() {
   const { selectedDrone: appSelectedDrone } = useAppState();
@@ -186,10 +189,17 @@ export function FlightPathOptimizerPanel() {
   }, [missions, selectedMission]);
 
   const fetchWeatherData = useCallback(async () => {
+    const where = weatherLocation(selectedMission as any);
+    if (!where) {
+      setWeatherData(null);
+      setWeatherError("No location for the weather: select a mission with a home, or save a base location in Settings.");
+      return;
+    }
     setWeatherLoading(true);
+    setWeatherError(null);
     try {
       const response = await fetch(
-        `https://api.open-meteo.com/v1/forecast?latitude=${DEFAULT_LAT}&longitude=${DEFAULT_LNG}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,surface_pressure&wind_speed_unit=mph`
+        `https://api.open-meteo.com/v1/forecast?latitude=${where.lat}&longitude=${where.lng}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,surface_pressure&wind_speed_unit=mph`
       );
       
       if (!response.ok) {
@@ -217,22 +227,14 @@ export function FlightPathOptimizerPanel() {
       toast.success("Weather data updated");
     } catch (error) {
       console.error('Failed to fetch weather:', error);
-      setWeatherError("Weather unavailable - using default values");
-      toast.error("Failed to fetch weather data - using defaults");
-      setWeatherData({
-        temperature: 72,
-        windSpeed: 8,
-        windDirection: 225,
-        windGust: 15,
-        humidity: 45,
-        visibility: 10,
-        condition: 'clear',
-        pressure: 1013
-      });
+      // No invented "clear, 8 mph" conditions: the analysis would read them as fit to fly.
+      setWeatherData(null);
+      setWeatherError("Weather unavailable: wind and rain are not checked. Check conditions yourself before flying.");
+      toast.error("Failed to fetch weather data");
     } finally {
       setWeatherLoading(false);
     }
-  }, []);
+  }, [selectedMission?.id, (selectedMission as any)?.homeLatitude, (selectedMission as any)?.homeLongitude]);
 
   useEffect(() => {
     fetchWeatherData();
@@ -425,9 +427,13 @@ export function FlightPathOptimizerPanel() {
     const droneConnected = !!selectedDrone && selectedDrone.status !== 'offline';
     const cruiseSpeed = selectedDrone?.maxSpeed || 10;
     const motorCount = selectedDrone?.motorCount || 4;
-    const batteryPercent = selectedDrone?.batteryPercent || 100;
+    // `|| 100` treated a reported 0% battery as full (MATH-B1). Only fall back to
+    // 100% when no reading exists; clamp and avoid a divide-by-zero so an empty
+    // pack produces an over-budget warning instead of a pass.
+    const rawBattery = Number(selectedDrone?.batteryPercent);
+    const batteryPercent = Number.isFinite(rawBattery) ? Math.min(100, Math.max(0, rawBattery)) : 100;
     const batteryCapacityWh = 99.9;
-    const availableCapacityWh = batteryCapacityWh * (batteryPercent / 100);
+    const availableCapacityWh = Math.max(batteryCapacityWh * (batteryPercent / 100), 1e-6);
     const motorPowerW = 150;
     const totalPowerW = motorCount * motorPowerW * 0.6;
     
@@ -528,89 +534,131 @@ export function FlightPathOptimizerPanel() {
     toast.success("Optimization marked for application");
   };
 
+  /**
+   * Re-reads the mission and its waypoints from the server, so the panel shows
+   * what is stored (after a partial apply too). Returns false if that failed.
+   */
+  const reloadMissionFromServer = async (missionId: Mission["id"]): Promise<boolean> => {
+    try {
+      await queryClient.invalidateQueries({ queryKey: ['/api/missions'] });
+      await queryClient.invalidateQueries({ queryKey: ['/api/missions', missionId, 'waypoints'] });
+      const updatedMissionsRaw = (await queryClient.fetchQuery({ queryKey: ['/api/missions'] })) as unknown;
+      const updatedMissions = Array.isArray(updatedMissionsRaw) ? (updatedMissionsRaw as Mission[]) : [];
+      const updatedMission = updatedMissions.find((m) => m.id === missionId);
+      if (!updatedMission) return false;
+      const updatedWaypointsRaw = (await queryClient.fetchQuery({
+        queryKey: ['/api/missions', missionId, 'waypoints'],
+      })) as unknown;
+      const waypoints: Waypoint[] = Array.isArray(updatedWaypointsRaw) ? (updatedWaypointsRaw as Waypoint[]) : [];
+      setSelectedMission({ ...updatedMission, waypoints });
+      setMissions(prev => prev.map(m =>
+        m.id === missionId ? { ...m, waypoints } : m
+      ));
+      return true;
+    } catch (error) {
+      console.error('Failed to reload mission:', error);
+      return false;
+    }
+  };
+
   const applyOptimizationsToMission = async () => {
     if (!optimizationResult || !selectedMission) {
       toast.error("No optimization to apply");
       return;
     }
 
+    const appliedSuggestions = optimizationResult.suggestions.filter(s => s.applied);
+    if (appliedSuggestions.length === 0) {
+      toast.error("No optimizations selected to apply");
+      return;
+    }
+
+    const missionId = selectedMission.id;
+    const waypoints = [...selectedMission.waypoints].sort((a, b) => a.order - b.order);
+    const labelOf = (id: Waypoint["id"]) => {
+      const wp = waypoints.find((w) => String(w.id) === String(id));
+      return wp ? `waypoint ${wp.order}` : `waypoint ${id}`;
+    };
+
+    // Every waypoint change the selected suggestions call for, planned up front.
+    const changes: Array<{ id: Waypoint["id"]; body: Record<string, number> }> = [];
+    for (const suggestion of appliedSuggestions) {
+      if (suggestion.id === 'terrain-clearance') {
+        for (const wp of waypoints) {
+          if (wp.altitude < 30) changes.push({ id: wp.id, body: { altitude: 30 } });
+        }
+      }
+      if (suggestion.id === 'altitude-optimization') {
+        for (const wp of waypoints) {
+          if (wp.altitude > 100) changes.push({ id: wp.id, body: { altitude: Math.round(Math.max(60, wp.altitude * 0.7)) } });
+        }
+      }
+      if (suggestion.id === 'route-reorder' && suggestion.data?.reorderedWaypoints) {
+        for (const { id, newOrder } of suggestion.data.reorderedWaypoints) {
+          changes.push({ id, body: { order: newOrder } });
+        }
+      }
+    }
+
+    if (changes.length === 0) {
+      toast.info("The selected suggestions change no waypoints; the mission was not modified");
+      return;
+    }
+
     setIsApplying(true);
-    
+    let saved = 0;
+    let failure: { id: Waypoint["id"]; reason: string } | null = null;
     try {
-      const appliedSuggestions = optimizationResult.suggestions.filter(s => s.applied);
-      
-      if (appliedSuggestions.length === 0) {
-        toast.error("No optimizations selected to apply");
-        setIsApplying(false);
-        return;
+      // Stop at the first refused change: the rest would most likely be refused
+      // too (permission, validation), and each one more is one more half-applied edit.
+      for (const change of changes) {
+        let reason: string | null = null;
+        try {
+          const res = await fetch(`/api/waypoints/${change.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(change.body)
+          });
+          if (!res.ok) {
+            const payload = await res.json().catch(() => ({}));
+            reason = typeof payload?.error === "string" ? payload.error : `HTTP ${res.status}`;
+          }
+        } catch (error: any) {
+          reason = error?.message || "network error";
+        }
+        if (reason !== null) {
+          failure = { id: change.id, reason };
+          break;
+        }
+        saved++;
       }
 
-      const waypoints = [...selectedMission.waypoints].sort((a, b) => a.order - b.order);
-      
-      for (const suggestion of appliedSuggestions) {
-        if (suggestion.id === 'terrain-clearance') {
-          for (const wp of waypoints) {
-            if (wp.altitude < 30) {
-              await fetch(`/api/waypoints/${wp.id}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ altitude: 30 })
-              });
-            }
-          }
-        }
-        
-        if (suggestion.id === 'altitude-optimization') {
-          for (const wp of waypoints) {
-            if (wp.altitude > 100) {
-              const optimalAlt = Math.max(60, wp.altitude * 0.7);
-              await fetch(`/api/waypoints/${wp.id}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ altitude: Math.round(optimalAlt) })
-              });
-            }
-          }
-        }
-
-        if (suggestion.id === 'route-reorder' && suggestion.data?.reorderedWaypoints) {
-          for (const { id, newOrder } of suggestion.data.reorderedWaypoints) {
-            await fetch(`/api/waypoints/${id}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ order: newOrder })
-            });
-          }
-        }
+      if (saved > 0) {
+        window.dispatchEvent(new CustomEvent('mission-updated', {
+          detail: { missionId }
+        }));
       }
 
-      queryClient.invalidateQueries({ queryKey: ['/api/missions'] });
-      queryClient.invalidateQueries({ queryKey: ['/api/missions', selectedMission.id, 'waypoints'] });
+      const reloaded = await reloadMissionFromServer(missionId);
 
-      window.dispatchEvent(new CustomEvent('mission-updated', {
-        detail: { missionId: selectedMission.id }
-      }));
-
-      toast.success("Optimizations applied to mission successfully!");
-
-      const updatedMissionsRaw = (await queryClient.fetchQuery({ queryKey: ['/api/missions'] })) as unknown;
-      const updatedMissions = Array.isArray(updatedMissionsRaw) ? (updatedMissionsRaw as Mission[]) : [];
-      const updatedMission = updatedMissions.find((m) => m.id === selectedMission.id);
-      if (updatedMission) {
-        const updatedWaypointsRaw = (await queryClient.fetchQuery({
-          queryKey: ['/api/missions', updatedMission.id, 'waypoints'],
-        })) as unknown;
-        const waypoints: Waypoint[] = Array.isArray(updatedWaypointsRaw) ? (updatedWaypointsRaw as Waypoint[]) : [];
-        setSelectedMission({ ...updatedMission, waypoints });
-        setMissions(prev => prev.map(m =>
-          m.id === updatedMission.id ? { ...m, waypoints } : m
-        ));
+      if (failure) {
+        const partial = saved > 0
+          ? `${saved} of ${changes.length} waypoint changes were saved before it, so the mission is partially changed. Review it before flying.`
+          : "No waypoint was changed.";
+        toast.error(`Could not update ${labelOf(failure.id)}: ${failure.reason}. ${partial}`);
+        // The analysis was made against the old waypoints; after a partial
+        // apply it no longer matches the mission, so it must be re-run.
+        if (saved > 0) setOptimizationResult(null);
+      } else {
+        toast.success(`Applied ${saved} waypoint change${saved === 1 ? "" : "s"} to ${selectedMission.name}`);
+        setOptimizationResult(null);
       }
-      
-      setOptimizationResult(null);
+      if (!reloaded) {
+        toast.warning("Could not reload the mission from the server; the waypoints shown may be out of date");
+      }
     } catch (error) {
       console.error('Failed to apply optimizations:', error);
-      toast.error("Failed to apply optimizations");
+      toast.error(`Failed to apply optimizations; ${saved} of ${changes.length} waypoint changes were saved, so the mission may be partially changed`);
     } finally {
       setIsApplying(false);
     }
@@ -648,10 +696,10 @@ export function FlightPathOptimizerPanel() {
     <div className="h-full flex overflow-hidden bg-background">
       <div className="w-80 border-r border-border bg-card/50 flex flex-col shrink-0">
         <div className="p-4 border-b border-border">
-          <h3 className="font-bold text-lg flex items-center gap-2">
+          <h2 className="font-bold text-lg flex items-center gap-2">
             <Route className="h-5 w-5 text-primary" />
             Flight Path Optimizer
-          </h3>
+          </h2>
           <p className="text-xs text-muted-foreground mt-1">
             Optimize routes based on weather, terrain & objectives
           </p>
@@ -667,7 +715,7 @@ export function FlightPathOptimizerPanel() {
               setOptimizationResult(null);
             }}
           >
-            <SelectTrigger data-testid="select-mission-optimizer">
+            <SelectTrigger aria-label="Mission to optimize" data-testid="select-mission-optimizer">
               <SelectValue placeholder="Choose a mission..." />
             </SelectTrigger>
             <SelectContent>
@@ -747,7 +795,7 @@ export function FlightPathOptimizerPanel() {
                     </Button>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground" data-testid="text-weather-unavailable">Weather data unavailable</p>
+                  <p className="text-sm text-muted-foreground" data-testid="text-weather-unavailable">{weatherError || "Weather data unavailable"}</p>
                 )}
               </CardContent>
             </Card>
@@ -762,7 +810,7 @@ export function FlightPathOptimizerPanel() {
               <CardContent className="p-3 pt-0 space-y-3">
                 <div className="flex items-center justify-between">
                   <Label className="text-xs">Prioritize Battery</Label>
-                  <Switch 
+                  <Switch aria-label="Prioritize Battery" 
                     checked={optimizationPreferences.prioritizeBattery}
                     onCheckedChange={(v) => setOptimizationPreferences(p => ({ ...p, prioritizeBattery: v }))}
                     data-testid="switch-prioritize-battery"
@@ -770,7 +818,7 @@ export function FlightPathOptimizerPanel() {
                 </div>
                 <div className="flex items-center justify-between">
                   <Label className="text-xs">Prioritize Time</Label>
-                  <Switch 
+                  <Switch aria-label="Prioritize Time" 
                     checked={optimizationPreferences.prioritizeTime}
                     onCheckedChange={(v) => setOptimizationPreferences(p => ({ ...p, prioritizeTime: v }))}
                     data-testid="switch-prioritize-time"
@@ -778,7 +826,7 @@ export function FlightPathOptimizerPanel() {
                 </div>
                 <div className="flex items-center justify-between">
                   <Label className="text-xs">Avoid High Winds</Label>
-                  <Switch 
+                  <Switch aria-label="Avoid High Winds" 
                     checked={optimizationPreferences.avoidHighWinds}
                     onCheckedChange={(v) => setOptimizationPreferences(p => ({ ...p, avoidHighWinds: v }))}
                     data-testid="switch-avoid-winds"
@@ -786,7 +834,7 @@ export function FlightPathOptimizerPanel() {
                 </div>
                 <div className="flex items-center justify-between">
                   <Label className="text-xs">Consider Terrain</Label>
-                  <Switch 
+                  <Switch aria-label="Consider Terrain" 
                     checked={optimizationPreferences.considerTerrain}
                     onCheckedChange={(v) => setOptimizationPreferences(p => ({ ...p, considerTerrain: v }))}
                     data-testid="switch-consider-terrain"
@@ -794,7 +842,7 @@ export function FlightPathOptimizerPanel() {
                 </div>
                 <div className="flex items-center justify-between">
                   <Label className="text-xs">Optimize Waypoint Order</Label>
-                  <Switch 
+                  <Switch aria-label="Optimize Waypoint Order" 
                     checked={optimizationPreferences.optimizeOrder}
                     onCheckedChange={(v) => setOptimizationPreferences(p => ({ ...p, optimizeOrder: v }))}
                     data-testid="switch-optimize-order"
@@ -802,7 +850,7 @@ export function FlightPathOptimizerPanel() {
                 </div>
                 <div className="flex items-center justify-between">
                   <Label className="text-xs">Safe Altitude Mode</Label>
-                  <Switch 
+                  <Switch aria-label="Safe Altitude Mode" 
                     checked={optimizationPreferences.maintainSafeAltitude}
                     onCheckedChange={(v) => setOptimizationPreferences(p => ({ ...p, maintainSafeAltitude: v }))}
                     data-testid="switch-safe-altitude"
@@ -849,7 +897,7 @@ export function FlightPathOptimizerPanel() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <Progress value={analysisProgress} className="mb-2" />
+                <Progress aria-label="Route analysis progress" value={analysisProgress} className="mb-2" />
                 <p className="text-xs text-muted-foreground text-center">{analysisProgress}% complete</p>
               </CardContent>
             </Card>
@@ -1044,7 +1092,7 @@ export function FlightPathOptimizerPanel() {
                               Apply
                             </Button>
                           ) : (
-                            <Badge className="bg-emerald-500">
+                            <Badge className="bg-emerald-700 text-white">
                               <CheckCircle className="h-3 w-3 mr-1" />
                               Applied
                             </Badge>

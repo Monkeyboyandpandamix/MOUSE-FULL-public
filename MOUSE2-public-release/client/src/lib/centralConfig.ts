@@ -16,24 +16,31 @@
 import { apiFetch } from "./api";
 import { APP_CONFIG_KEYS } from "@shared/appConfig";
 
+/**
+ * Legacy keys that stay in this browser even though the registry lists them.
+ * The map centre is each operator's own view: syncing it turned every pan or
+ * zoom into a server write and a broadcast that moved every other GCS's map.
+ */
+const LOCAL_ONLY_LEGACY_KEYS = new Set(["mouse_map_center"]);
+
+export function isLocalOnlyLegacyKey(legacyKey: string): boolean {
+  return LOCAL_ONLY_LEGACY_KEYS.has(legacyKey);
+}
+
 const LEGACY_TO_CENTRAL: Record<string, string> = (() => {
   const out: Record<string, string> = {};
   for (const def of APP_CONFIG_KEYS) {
-    if (def.legacyLocalStorageKey) out[def.legacyLocalStorageKey] = def.key;
+    if (def.legacyLocalStorageKey && !isLocalOnlyLegacyKey(def.legacyLocalStorageKey)) {
+      out[def.legacyLocalStorageKey] = def.key;
+    }
   }
   return out;
 })();
 
-const inflight = new Map<string, number>();
-const DEBOUNCE_MS = 400;
+export const MIRROR_DEBOUNCE_MS = 400;
+const pendingMirrors = new Map<string, { value: unknown; timer: ReturnType<typeof setTimeout> }>();
 
-/** Push a single key/value to the unified backend app-config store. */
-export function mirrorToCentralConfig(centralKey: string, value: unknown): void {
-  if (typeof window === "undefined") return;
-  const now = Date.now();
-  const last = inflight.get(centralKey) ?? 0;
-  if (now - last < DEBOUNCE_MS) return; // coalesce rapid setters
-  inflight.set(centralKey, now);
+function sendToCentralConfig(centralKey: string, value: unknown): void {
   // Parse JSON-strings so we store the actual value, not the literal string.
   let parsed: unknown = value;
   if (typeof value === "string") {
@@ -46,6 +53,26 @@ export function mirrorToCentralConfig(centralKey: string, value: unknown): void 
     // 401 (not yet logged in) / 403 (no system_settings perm) → silent.
     // localStorage already has the value, so this device still works.
   });
+}
+
+/**
+ * Push a single key/value to the unified backend app-config store.
+ *
+ * Rapid writes to one key are coalesced with a trailing debounce: the LAST
+ * value is sent once the writes stop. (A leading-edge throttle used to send
+ * the first value of a burst and drop the rest, so the final change was lost
+ * and the server broadcast a stale value to every client.)
+ */
+export function mirrorToCentralConfig(centralKey: string, value: unknown): void {
+  if (typeof window === "undefined") return;
+  const pending = pendingMirrors.get(centralKey);
+  if (pending) clearTimeout(pending.timer);
+  const timer = setTimeout(() => {
+    const latest = pendingMirrors.get(centralKey);
+    pendingMirrors.delete(centralKey);
+    if (latest) sendToCentralConfig(centralKey, latest.value);
+  }, MIRROR_DEBOUNCE_MS);
+  pendingMirrors.set(centralKey, { value, timer });
 }
 
 /**
@@ -98,18 +125,24 @@ export function installAppConfigBridge(): void {
     const detail = (e as CustomEvent<{ key?: string; value?: unknown }>).detail;
     if (!detail?.key) return;
     const def = APP_CONFIG_KEYS.find((k) => k.key === detail.key);
-    if (!def?.legacyLocalStorageKey) return;
+    if (!def?.legacyLocalStorageKey || isLocalOnlyLegacyKey(def.legacyLocalStorageKey)) return;
     try {
-      const serialized =
-        typeof detail.value === "string" ? detail.value : JSON.stringify(detail.value);
-      // Suppress the mirror so we don't echo back to the server.
-      const w2 = window as any;
-      const prev = w2.__mouseSuppressMirror;
-      w2.__mouseSuppressMirror = true;
-      try {
-        window.localStorage.setItem(def.legacyLocalStorageKey, serialized);
-      } finally {
-        w2.__mouseSuppressMirror = prev;
+      if (detail.value === null || detail.value === undefined) {
+        // A cleared value: remove the key rather than store the text "null",
+        // which readers then parse into null and crash on.
+        window.localStorage.removeItem(def.legacyLocalStorageKey);
+      } else {
+        const serialized =
+          typeof detail.value === "string" ? detail.value : JSON.stringify(detail.value);
+        // Suppress the mirror so we don't echo back to the server.
+        const w2 = window as any;
+        const prev = w2.__mouseSuppressMirror;
+        w2.__mouseSuppressMirror = true;
+        try {
+          window.localStorage.setItem(def.legacyLocalStorageKey, serialized);
+        } finally {
+          w2.__mouseSuppressMirror = prev;
+        }
       }
     } catch {
       /* ignore quota / serialization errors */

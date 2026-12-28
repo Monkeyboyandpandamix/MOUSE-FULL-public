@@ -1,4 +1,4 @@
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Slider } from "@/components/ui/slider";
@@ -13,9 +13,13 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { useDeviceContext } from "@/hooks/useDeviceContext";
 import { useOperatorPreferences } from "@/hooks/useOperatorPreferences";
 import { apiFetch } from "@/lib/api";
+import { followApi, useFollowStatus, type FollowMode } from "@/lib/followApi";
+import { FollowStatusBox } from "./FollowStatusBox";
+import { dispatchBackendCommand } from "@/lib/commandService";
 import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
 import { AERIAL_CONFIDENCE_BOOST as SHARED_AERIAL_CONFIDENCE_BOOST } from "@/hooks/useObjectDetection";
+import { loadOcrEngine } from "@/lib/ocrLoader";
 
 interface DetectedObject {
   id: string;
@@ -77,9 +81,14 @@ export function TrackingPanel() {
   const [trackingActive, setTrackingActive] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [targetType, setTargetType] = useState("all");
-  const [targetMethod] = useState<"camera">("camera");
   const [confidenceThreshold, setConfidenceThreshold] = useState([40]);
-  const [followDistance, setFollowDistance] = useState([10]);
+  const [followDistance, setFollowDistance] = useState([12]);
+  // AI follow (scripts/companion/follow): where it runs, which camera and model it uses.
+  const [followMode, setFollowMode] = useState<FollowMode>("companion");
+  const [followCamera, setFollowCamera] = useState("0");
+  const [followModel, setFollowModel] = useState("");
+  const followSession = useFollowStatus();
+  const followRunning = Boolean(followSession?.running);
   const [lockedTargets, setLockedTargets] = useState<Set<string>>(new Set());
   
   // ML Model state
@@ -421,6 +430,11 @@ export function TrackingPanel() {
           facingMode: 'environment'
         } 
       });
+      // The panel closed while the permission prompt was open: release the camera.
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       setWebcamStream(stream);
       setIsDetecting(true);
       toast.success("Camera connected - AI detection starting");
@@ -901,7 +915,7 @@ export function TrackingPanel() {
       Math.min(ph, canvas.height - py),
     );
 
-    const ocrEngine = (window as any).Tesseract;
+    const ocrEngine = await loadOcrEngine();
     if (ocrEngine?.recognize) {
       try {
         const result = await ocrEngine.recognize(crop, "eng");
@@ -965,37 +979,73 @@ export function TrackingPanel() {
   };
 
 
+  const resolveDroneConnection = async (): Promise<{ droneId?: string; connectionString: string }> => {
+    const droneId = prefSelectedDroneId;
+    if (!droneId || droneId === "preview-drone") return { connectionString: "" };
+    const drone = await apiFetch<{ connectionString?: string } | null>(`/api/drones/${encodeURIComponent(droneId)}`).catch(() => null);
+    return { droneId, connectionString: String(drone?.connectionString || "").trim() };
+  };
+
+  const followTargetClass = (): "any" | "person" | "vehicle" =>
+    targetType === "person" ? "person" : targetType === "vehicle" ? "vehicle" : "any";
+
+  // Starts the real follow program (onboard companion, or spawned by the
+  // server in ground-station mode). The vehicle only moves once the program
+  // has a target and switches to GUIDED; the panel shows its reported state.
+  const startFollow = async (): Promise<boolean> => {
+    const { droneId, connectionString } = await resolveDroneConnection();
+    if (followMode === "ground" && !connectionString) {
+      toast.error("Select a drone with a MAVLink connection first");
+      return false;
+    }
+    if (!followModel.trim()) {
+      toast.error("Enter the detector model file name (see docs/FOLLOW.md)");
+      return false;
+    }
+    try {
+      await followApi.start({
+        mode: followMode,
+        connectionString,
+        droneId,
+        cameraSource: followCamera.trim() || "0",
+        model: followModel.trim(),
+        targetClass: followTargetClass(),
+        standoffM: Math.max(5, followDistance[0]),
+      });
+      toast.info("Follow program started — waiting for a target. The vehicle moves only once one is locked.");
+      return true;
+    } catch (err: any) {
+      toast.error(`Follow not started: ${err?.message || "backend offline"}`);
+      return false;
+    }
+  };
+
   const handleStartTracking = async () => {
-    if (lockedTargets.size === 0) {
-      if (!webcamStream) {
-        toast.error("Please start the camera first");
-        return;
-      }
-      if (!isDetecting) {
-        toast.error("Please enable detection to find and lock a target");
-        return;
-      }
-      toast.error("Please click on detected objects to lock them as targets");
+    setIsStarting(true);
+    try {
+      if (await startFollow()) setTrackingActive(true);
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
+  const handleStopTracking = async () => {
+    setTrackingActive(false);
+    if (!followRunning) {
+      toast.info("Tracking stopped");
       return;
     }
-
-    setIsStarting(true);
-    
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    
-    setTrackingActive(true);
-    setIsStarting(false);
-    toast.success(`Tracking ${lockedTargets.size} target(s) - drone is following`);
+    try {
+      await followApi.stop(followSession?.mode ?? followMode, followSession?.connectionString);
+      toast.info("Follow stop sent — the vehicle holds position");
+    } catch (err: any) {
+      toast.error(`Stop failed: ${err?.message || "backend offline"}. Take control with the transmitter or change mode.`);
+    }
   };
 
-  const handleStopTracking = () => {
-    setTrackingActive(false);
-    toast.info("Tracking stopped");
-  };
-
-  // Lock-and-Follow: ask the backend to yaw toward a locked target's bbox center and
-  // (optionally) issue a small forward command. Falls back gracefully if the endpoint
-  // is unavailable so the UI does not crash on disconnected setups.
+  // Lock-and-Follow: hand the locked box to the follow program as an image
+  // point. Its tracker runs on the onboard camera, so this only picks the right
+  // object when this view shows the same camera.
   const handleFollowLocked = async () => {
     const lockedList = filteredObjects.filter((obj) => lockedTargets.has(obj.id));
     if (lockedList.length === 0) {
@@ -1003,55 +1053,70 @@ export function TrackingPanel() {
       return;
     }
     const target = lockedList[0];
-    const cx = target.x + target.width / 2;
-    const cy = target.y + target.height / 2;
-    const dx = cx / Math.max(1, videoDimensions.width) - 0.5;
-    const dy = cy / Math.max(1, videoDimensions.height) - 0.5;
-    const yawDeg = Math.round(dx * 60);
-    const pitchDeg = Math.round(-dy * 30);
-
-    // Resolve the active drone's connectionString so the backend can actually
-    // dispatch the gimbal command — without it the route just queues the intent.
-    // Use the shared operator-preferences cache so we don't double-fetch.
-    let connectionString = "";
+    const x = Math.min(1, Math.max(0, (target.x + target.width / 2) / Math.max(1, videoDimensions.width)));
+    const y = Math.min(1, Math.max(0, (target.y + target.height / 2) / Math.max(1, videoDimensions.height)));
+    if (!followRunning && !(await startFollow())) return;
+    setTrackingActive(true);
     try {
-      const droneId = prefSelectedDroneId;
-      if (droneId && droneId !== "preview-drone") {
-        const drone = await apiFetch<{ connectionString?: string } | null>(
-          `/api/drones/${encodeURIComponent(droneId)}`,
-        ).catch(() => null);
-        connectionString = String(drone?.connectionString || "").trim();
-      }
-    } catch {
-      /* fall through with empty connectionString */
-    }
-
-    try {
-      const data = await apiFetch<{ dispatched?: boolean; bridgeError?: string; error?: string }>(
-        "/api/drone/follow",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            targetId: target.id,
-            targetType: target.type,
-            bbox: { x: target.x, y: target.y, width: target.width, height: target.height },
-            frame: { width: videoDimensions.width, height: videoDimensions.height },
-            yawDeg,
-            pitchDeg,
-            followDistance: followDistance?.[0] ?? 5,
-            connectionString: connectionString || undefined,
-          }),
-        },
-      );
-      if (data?.dispatched === true) {
-        toast.success(`Following ${target.label || target.type} (yaw ${yawDeg}°, pitch ${pitchDeg}°)`);
-      } else {
-        toast.warning(
-          `Follow not dispatched: ${data?.bridgeError || (connectionString ? "MAVLink bridge unavailable" : "no drone connection — select an armed drone first")}`,
-        );
-      }
+      const mode = followSession?.mode ?? followMode;
+      const conn = followSession?.connectionString || (await resolveDroneConnection()).connectionString;
+      await followApi.select(mode, conn, { x, y });
+      toast.info(`Asked the follow program to lock the ${target.label || target.type} at this point`);
     } catch (err: any) {
-      toast.warning(`Follow command failed: ${err?.message || "backend offline"}`);
+      toast.warning(`Target selection not applied: ${err?.message || "follow program not running yet"}`);
+    }
+  };
+
+  // While the follow program hovers for a lost target the operator can end it:
+  // stop (hold in GUIDED), or RTL / land. The follow program is stopped first
+  // (best effort; it also stops by itself on the mode change).
+  const handleLostTargetAction = async (action: "stop" | "rtl" | "land") => {
+    try {
+      await followApi.stop(followSession?.mode ?? followMode, followSession?.connectionString);
+    } catch (err: any) {
+      if (action === "stop") {
+        toast.error(`Stop failed: ${err?.message || "backend offline"}. Take control with the transmitter or change mode.`);
+        return;
+      }
+    }
+    if (action === "stop") {
+      setTrackingActive(false);
+      toast.info("Follow stopped — the vehicle holds position");
+      return;
+    }
+    try {
+      const { connectionString } = await resolveDroneConnection();
+      await dispatchBackendCommand({ commandType: action, ...(connectionString ? { connectionString } : {}) });
+      setTrackingActive(false);
+      toast.info(action === "rtl" ? "Returning to launch" : "Landing");
+    } catch (err: any) {
+      toast.error(`${action === "rtl" ? "RTL" : "Land"} failed: ${err?.message || "backend offline"}. Use the transmitter.`);
+    }
+  };
+
+  // PX4 refused follow because of COM_OBL_RC_ACT: one click sets it to Hold
+  // (disarmed only, read back by the server). Owner decision 2026-12-08.
+  const handleSetPx4OffboardLossHold = async (): Promise<boolean> => {
+    try {
+      const conn = followSession?.connectionString || (await resolveDroneConnection()).connectionString;
+      if (!conn) {
+        toast.error("Select a drone with a MAVLink connection first");
+        return false;
+      }
+      const r = await followApi.px4OffboardLossHold(conn);
+      toast.success(`COM_OBL_RC_ACT is now ${r.value ?? 5} (Hold). You can start following.`);
+      return true;
+    } catch (err: any) {
+      toast.error(`COM_OBL_RC_ACT not changed: ${err?.message || "backend offline"}`);
+      return false;
+    }
+  };
+
+  const handleSelectFollowTrack = async (trackId: number) => {
+    try {
+      await followApi.select(followSession?.mode ?? followMode, followSession?.connectionString, { trackId });
+    } catch (err: any) {
+      toast.error(`Selection failed: ${err?.message || "backend offline"}`);
     }
   };
 
@@ -1127,7 +1192,7 @@ export function TrackingPanel() {
               </div>
               <div className="flex items-center gap-2">
                 {trackingActive ? (
-                  <Badge className="bg-emerald-500 animate-pulse">ACTIVE</Badge>
+                  <Badge className="bg-emerald-700 text-white"><span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse" />ACTIVE</Badge>
                 ) : (
                   <Badge variant="outline">STANDBY</Badge>
                 )}
@@ -1153,6 +1218,10 @@ export function TrackingPanel() {
               )}
             </div>
             
+            <FollowStatusBox session={followSession} onSelect={handleSelectFollowTrack} onLostAction={handleLostTargetAction}
+              canFly={hasPermission('flight_control')} canConfigure={hasPermission('system_settings')}
+              onSetPx4Hold={handleSetPx4OffboardLossHold} onRestart={() => void handleStartTracking()} />
+
             {lockedTargets.size > 0 && (
               <div className="mt-2 p-2 bg-muted/50 rounded text-xs space-y-1">
                 {lockedTargets.size > 0 && (
@@ -1221,7 +1290,7 @@ export function TrackingPanel() {
                 <Label className="text-xs">Confidence Threshold</Label>
                 <span className="text-xs text-muted-foreground font-mono">{confidenceThreshold[0]}%</span>
               </div>
-              <Slider 
+              <Slider aria-label="Confidence Threshold" 
                 value={confidenceThreshold} 
                 onValueChange={setConfidenceThreshold}
                 max={100} 
@@ -1234,12 +1303,30 @@ export function TrackingPanel() {
                 <Label className="text-xs">Follow Distance</Label>
                 <span className="text-xs text-muted-foreground font-mono">{followDistance[0]}m</span>
               </div>
-              <Slider 
+              <Slider aria-label="Follow Distance" 
                 value={followDistance} 
                 onValueChange={setFollowDistance}
+                min={5}
                 max={50} 
                 step={1} 
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs" htmlFor="follow-mode">Follow runs on</Label>
+              <Select value={followMode} onValueChange={(v) => setFollowMode(v as FollowMode)}>
+                <SelectTrigger id="follow-mode" className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="companion">Onboard companion (keeps working if the link drops)</SelectItem>
+                  <SelectItem value="ground">Ground station (stops on video/link loss)</SelectItem>
+                </SelectContent>
+              </Select>
+              <Label className="text-xs" htmlFor="follow-camera">Follow camera</Label>
+              <Input id="follow-camera" className="h-8 text-xs font-mono" value={followCamera}
+                onChange={(e) => setFollowCamera(e.target.value)} placeholder="0, /dev/video0, rtsp://…, gst:… ! appsink" />
+              <Label className="text-xs" htmlFor="follow-model">Detector model file</Label>
+              <Input id="follow-model" className="h-8 text-xs font-mono" value={followModel}
+                onChange={(e) => setFollowModel(e.target.value)} placeholder="yolov8n.onnx, yolo11n.pt, …_edgetpu.tflite" />
             </div>
           </CardContent>
         </Card>
@@ -1254,13 +1341,13 @@ export function TrackingPanel() {
           <CardContent className="p-3 pt-0 space-y-3">
             <div className="flex items-center justify-between text-xs">
               <Label className="text-xs">Auto-scan locked vehicles</Label>
-              <Switch checked={plateScanEnabled} onCheckedChange={setPlateScanEnabled} />
+              <Switch aria-label="Auto-scan locked vehicles" checked={plateScanEnabled} onCheckedChange={setPlateScanEnabled} />
             </div>
             <p className="text-[11px] text-muted-foreground">
               Runs on-device. If a local OCR engine is available, captures are automatic. You can always save plates manually below.
             </p>
             <div className="flex gap-2">
-              <Input
+              <Input aria-label="Manual plate entry"
                 value={manualPlateText}
                 onChange={(e) => setManualPlateText(e.target.value)}
                 placeholder="Manual plate entry"
@@ -1282,7 +1369,7 @@ export function TrackingPanel() {
                       <span className="font-mono font-semibold">{record.plateText}</span>
                       <span className="ml-2 text-muted-foreground">{new Date(record.timestamp).toLocaleTimeString()}</span>
                     </div>
-                    <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => deletePlate(record.id)}>
+                    <Button aria-label={`Delete plate ${record.plateText}`} size="icon" variant="ghost" className="h-6 w-6" onClick={() => deletePlate(record.id)}>
                       <Trash2 className="h-3 w-3" />
                     </Button>
                   </div>
@@ -1321,7 +1408,7 @@ export function TrackingPanel() {
                           {getTypeIcon(obj.type)}
                         </div>
                         <div className="min-w-0">
-                          <span className="font-mono text-xs capitalize">{obj.label || obj.type}</span>
+                          <button type="button" className="text-left font-mono text-xs capitalize rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-pressed={lockedTargets.has(obj.id)} aria-label={`Lock target ${obj.label || obj.type}`}>{obj.label || obj.type}</button>
                           <div className="text-[10px] text-muted-foreground">{obj.confidence}% | {obj.framesSeen} frames</div>
                           <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                             <span
@@ -1423,22 +1510,23 @@ export function TrackingPanel() {
                 {/* Detection status overlay */}
                 <div className="absolute top-2 left-2 flex gap-2 flex-wrap">
                   {modelLoading && (
-                    <Badge className="bg-amber-500 animate-pulse">
+                    <Badge className="bg-amber-700 text-white">
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />
                       Loading AI...
                     </Badge>
                   )}
                   {modelLoaded ? (
-                    <Badge className="bg-blue-500">
+                    <Badge className="bg-blue-700 text-white">
                       <Zap className="h-3 w-3 mr-1" />
                       AI Active
                     </Badge>
                   ) : !modelLoading && (
-                    <Badge className="bg-gray-600">
+                    <Badge className="bg-gray-700 text-white">
                       Motion Mode
                     </Badge>
                   )}
-                  <Badge className={isDetecting ? "bg-emerald-500 animate-pulse" : "bg-gray-500"}>
+                  <Badge className={isDetecting ? "bg-emerald-700 text-white" : "bg-gray-700 text-white"}>
+                    {isDetecting && <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse" />}
                     {isDetecting ? "DETECTING" : "PAUSED"}
                   </Badge>
                   <Badge variant="outline" className="text-white border-white/50">

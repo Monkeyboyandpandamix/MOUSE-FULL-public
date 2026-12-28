@@ -1,7 +1,10 @@
 import path from "path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "crypto";
+import { promisify } from "util";
 import { syncCloudDocument, deleteCloudDocument, cloudSyncEnabled } from "./cloudSync";
+import { resolveDataDir } from "./dataDir";
+import { writeFileAtomicSync } from "./atomicFile";
 
 export interface AuthUserRecord {
   id: string;
@@ -28,7 +31,7 @@ export interface AuthUserAdminView extends AuthenticatedUser {
   lastLogin: string | null;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), "data");
+const DATA_DIR = resolveDataDir();
 const AUTH_USERS_FILE = path.join(DATA_DIR, "auth_users.json");
 
 const BOOTSTRAP_ROLE_VALUES = new Set(["admin", "operator", "viewer"]);
@@ -107,6 +110,23 @@ const normalizeRole = (role: unknown) => {
   return value === "admin" || value === "operator" || value === "viewer" ? value : "viewer";
 };
 
+/**
+ * Passwords that shipped as defaults in earlier builds or are trivially guessed
+ * (AUD-SEC-001). They are refused for new/reset passwords and flagged at startup.
+ */
+const KNOWN_WEAK_PASSWORDS = new Set([
+  "admin123", "operator123", "viewer123", "password", "password1", "password123",
+  "12345678", "123456789", "qwerty123", "changeme", "letmein1", "mouse123", "drone123",
+]);
+
+export function assertAcceptablePassword(password: string): void {
+  const pw = String(password || "");
+  if (pw.length < 8) throw new Error("password must be at least 8 characters");
+  if (KNOWN_WEAK_PASSWORDS.has(pw.toLowerCase())) {
+    throw new Error("password is a well-known default and cannot be used");
+  }
+}
+
 function hashPassword(password: string, saltHex?: string) {
   const salt = saltHex ? Buffer.from(saltHex, "hex") : randomBytes(16);
   const hash = scryptSync(password, salt, 64);
@@ -132,10 +152,15 @@ function ensureAuthUserFile() {
   const { users: defaultBootstrapUsers, generated } = buildDefaultBootstrapUsers();
   const bootstrapUsers = explicitBootstrapUsers.length > 0 ? explicitBootstrapUsers : defaultBootstrapUsers;
   if (generated.length > 0 && explicitBootstrapUsers.length === 0) {
-    console.warn("[auth] Default bootstrap accounts generated with random passwords:");
-    generated.forEach((entry) => {
-      console.warn(`[auth] ${entry}`);
-    });
+    // Never print credentials to stdout/log aggregation (AUD-SEC-006): write them
+    // once to an owner-only file the administrator reads and then deletes.
+    const credFile = path.join(DATA_DIR, "bootstrap_credentials.txt");
+    writeFileSync(
+      credFile,
+      `# Generated ${now}. Log in, change these passwords, then delete this file.\n${generated.join("\n")}\n`,
+      { encoding: "utf-8", mode: 0o600 },
+    );
+    console.warn(`[auth] Default bootstrap accounts generated with random passwords; see ${credFile} (mode 0600).`);
     console.warn(
       "[auth] Set DEFAULT_ADMIN_PASSWORD / DEFAULT_OPERATOR_PASSWORD / DEFAULT_VIEWER_PASSWORD to control bootstrap passwords.",
     );
@@ -153,39 +178,68 @@ function ensureAuthUserFile() {
       ...hashed,
     };
   });
-  writeFileSync(AUTH_USERS_FILE, JSON.stringify(users, null, 2), "utf-8");
+  writeFileAtomicSync(AUTH_USERS_FILE, JSON.stringify(users, null, 2), { mode: 0o600 });
+}
+
+/**
+ * The account file exists but cannot be read as a list of accounts. Refusing
+ * to go on keeps a damaged file from being "repaired" into an empty list (or a
+ * list holding only the next account created), which would lock every
+ * operator out. An administrator restores the file from backup.
+ */
+export class AuthStoreDamagedError extends Error {
+  constructor(detail: string) {
+    super(`The account file ${AUTH_USERS_FILE} is damaged (${detail}). Restore it from a backup.`);
+    this.name = "AuthStoreDamagedError";
+  }
 }
 
 function readAuthUsers(): AuthUserRecord[] {
   ensureAuthUserFile();
+  const raw = readFileSync(AUTH_USERS_FILE, "utf-8");
+  let parsed: unknown;
   try {
-    const raw = readFileSync(AUTH_USERS_FILE, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const users = parsed.map((entry: any) => ({
-      id: String(entry.id || ""),
-      username: String(entry.username || "").trim(),
-      fullName: String(entry.fullName || entry.username || "").trim(),
-      role: normalizeRole(entry.role),
-      enabled: entry.enabled !== false,
-      createdAt: String(entry.createdAt || new Date().toISOString()),
-      lastLogin: entry.lastLogin ? String(entry.lastLogin) : null,
-      passwordHash: String(entry.passwordHash || ""),
-      passwordSalt: String(entry.passwordSalt || ""),
-    }));
-    const normalized = migrateLegacyBootstrapUsernames(users);
-    if (normalized.changed) {
-      writeAuthUsers(normalized.users);
-    }
-    return normalized.users;
+    parsed = JSON.parse(raw);
   } catch {
+    throw new AuthStoreDamagedError("not valid JSON");
+  }
+  if (!Array.isArray(parsed)) throw new AuthStoreDamagedError("not a list of accounts");
+  const users = parsed.map((entry: any) => ({
+    id: String(entry.id || ""),
+    username: String(entry.username || "").trim(),
+    fullName: String(entry.fullName || entry.username || "").trim(),
+    role: normalizeRole(entry.role),
+    enabled: entry.enabled !== false,
+    createdAt: String(entry.createdAt || new Date().toISOString()),
+    lastLogin: entry.lastLogin ? String(entry.lastLogin) : null,
+    passwordHash: String(entry.passwordHash || ""),
+    passwordSalt: String(entry.passwordSalt || ""),
+  }));
+  const normalized = migrateLegacyBootstrapUsernames(users);
+  if (normalized.changed) {
+    writeAuthUsers(normalized.users);
+  }
+  return normalized.users;
+}
+
+/**
+ * The accounts, for a check that grants access (login, session lookup). A
+ * damaged file grants nothing: nobody can sign in until it is restored, and
+ * the reason goes to the server log rather than to whoever is signing in.
+ */
+function readAuthUsersForAccessCheck(): AuthUserRecord[] {
+  try {
+    return readAuthUsers();
+  } catch (error) {
+    if (!(error instanceof AuthStoreDamagedError)) throw error;
+    console.error(`[auth] ${error.message} Every sign-in is refused until then.`);
     return [];
   }
 }
 
 function writeAuthUsers(users: AuthUserRecord[]) {
   mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(AUTH_USERS_FILE, JSON.stringify(users, null, 2), "utf-8");
+  writeFileAtomicSync(AUTH_USERS_FILE, JSON.stringify(users, null, 2), { mode: 0o600 });
   // Best-effort cloud sync — no-op when Firebase admin is not configured.
   if (cloudSyncEnabled()) {
     void (async () => {
@@ -292,7 +346,7 @@ export function authenticateWithPassword(username: string, password: string): Au
   const pass = String(password || "");
   if (!normalizedUsername || !pass) return null;
 
-  const users = readAuthUsers();
+  const users = readAuthUsersForAccessCheck();
   const user = users.find((entry) => sanitizeUsername(entry.username) === normalizedUsername);
   if (!user || user.enabled === false || !user.passwordHash || !user.passwordSalt) {
     return null;
@@ -308,7 +362,7 @@ export function authenticateWithPassword(username: string, password: string): Au
 }
 
 export function getAuthenticatedUserById(userId: string): AuthenticatedUser | null {
-  const users = readAuthUsers();
+  const users = readAuthUsersForAccessCheck();
   const user = users.find((entry) => entry.id === String(userId || ""));
   if (!user || user.enabled === false) return null;
   return toAuthenticatedUser(user);
@@ -333,9 +387,7 @@ export function createAuthUser(input: {
   if (!username || username.length < 3) {
     throw new Error("username must be at least 3 characters");
   }
-  if (String(input.password || "").length < 8) {
-    throw new Error("password must be at least 8 characters");
-  }
+  assertAcceptablePassword(String(input.password || ""));
   if (users.some((entry) => sanitizeUsername(entry.username) === username)) {
     throw new Error("username already exists");
   }
@@ -412,9 +464,7 @@ export function updateAuthUser(
 }
 
 export function resetAuthUserPassword(userId: string, password: string): AuthUserAdminView {
-  if (String(password || "").length < 8) {
-    throw new Error("password must be at least 8 characters");
-  }
+  assertAcceptablePassword(password);
   const users = readAuthUsers();
   const idx = users.findIndex((entry) => entry.id === String(userId || ""));
   if (idx < 0) {
@@ -440,4 +490,28 @@ export function deleteAuthUser(userId: string) {
   }
   users.splice(idx, 1);
   writeAuthUsers(users);
+}
+
+const scryptAsync = promisify(scrypt) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>;
+
+/**
+ * Usernames of enabled accounts whose stored hash matches a well-known default
+ * password. Called at startup so operators are told to rotate them. It hashes
+ * every known password against every account, so it uses the asynchronous
+ * scrypt (libuv thread pool) and does not hold up the server's startup.
+ */
+export async function findAccountsWithKnownWeakPasswords(): Promise<string[]> {
+  const flagged: string[] = [];
+  for (const user of readAuthUsers()) {
+    if (user.enabled === false || !user.passwordHash || !user.passwordSalt) continue;
+    const salt = Buffer.from(user.passwordSalt, "hex");
+    for (const candidate of Array.from(KNOWN_WEAK_PASSWORDS)) {
+      const hash = await scryptAsync(candidate, salt, 64);
+      if (safeCompareHex(hash.toString("hex"), user.passwordHash)) {
+        flagged.push(user.username);
+        break;
+      }
+    }
+  }
+  return flagged;
 }

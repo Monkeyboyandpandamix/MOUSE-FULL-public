@@ -187,7 +187,13 @@ export function SwarmOpsPanel() {
       if (!res.ok || !data.success) throw new Error(data.error || "Swarm action failed");
       const list = Array.isArray(data.results) ? data.results : [];
       setResults(list);
-      toast.success(`Swarm ${action} complete (${data.successCount}/${data.total})`);
+      if (Number(data.successCount) === Number(data.total)) {
+        toast.success(`Swarm ${action} complete (${data.successCount}/${data.total})`);
+      } else {
+        // The server reports success when any vehicle accepted; say plainly that some did not.
+        const failed = list.filter((r: any) => !r?.success).map((r: any) => r?.connectionString || "?");
+        toast.error(`Swarm ${action}: only ${data.successCount}/${data.total} accepted. Not accepted: ${failed.join(", ")}`, { duration: 15000 });
+      }
     } catch (e: any) {
       toast.error(e.message || "Swarm action failed");
     } finally {
@@ -210,9 +216,9 @@ export function SwarmOpsPanel() {
         }),
       });
       const data = await res.json();
+      // Show per-vehicle results even when some vehicles refused.
+      if (Array.isArray(data.results)) setResults(data.results);
       if (!res.ok || !data.success) throw new Error(data.error || "Sync action failed");
-      const list = Array.isArray(data.results) ? data.results : [];
-      setResults(list);
       toast.success(`Sync ${syncAction} complete`);
     } catch (e: any) {
       reportApiError(e, "Sync action failed");
@@ -425,14 +431,14 @@ export function SwarmOpsPanel() {
             {showAdvancedConn && (
               <div className="px-2 pb-2 space-y-2">
                 <div className="flex gap-2">
-                  <Input
+                  <Input aria-label="Additional connection string"
                     value={extraConnInput}
                     onChange={(e) => setExtraConnInput(e.target.value)}
                     className="h-8 text-xs font-mono"
                     placeholder="serial:/dev/ttyACM0:57600 or udp:127.0.0.1:14550"
                     data-testid="input-swarm-manual-conn"
                   />
-                  <Button size="sm" onClick={addExtraConnection} disabled={busy} data-testid="button-swarm-manual-add">
+                  <Button aria-label="Add connection" size="sm" onClick={addExtraConnection} disabled={busy} data-testid="button-swarm-manual-add">
                     <Plus className="h-4 w-4" />
                   </Button>
                 </div>
@@ -442,7 +448,7 @@ export function SwarmOpsPanel() {
                       {extraConnections.map((conn) => (
                         <div key={conn} className="flex items-center justify-between px-2 py-1.5 text-xs">
                           <span className="font-mono truncate">{conn}</span>
-                          <Button
+                          <Button aria-label={`Remove ${conn}`}
                             variant="ghost"
                             size="icon"
                             className="h-6 w-6"
@@ -474,16 +480,16 @@ export function SwarmOpsPanel() {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <Label className="text-[11px] text-muted-foreground">Mode</Label>
-                <Input value={mode} onChange={(e) => setMode(e.target.value.toUpperCase())} className="h-8 text-xs font-mono" data-testid="input-swarm-mode" />
+                <Input aria-label="Mode" value={mode} onChange={(e) => setMode(e.target.value.toUpperCase())} className="h-8 text-xs font-mono" data-testid="input-swarm-mode" />
               </div>
               <div>
                 <Label className="text-[11px] text-muted-foreground">Stagger (ms)</Label>
-                <Input value={staggerMs} onChange={(e) => setStaggerMs(e.target.value)} className="h-8 text-xs" data-testid="input-swarm-stagger" />
+                <Input aria-label="Stagger (ms)" value={staggerMs} onChange={(e) => setStaggerMs(e.target.value)} className="h-8 text-xs" data-testid="input-swarm-stagger" />
               </div>
             </div>
             <div className="grid grid-cols-3 gap-2">
               <Select value={syncAction} onValueChange={(v) => setSyncAction(v as any)}>
-                <SelectTrigger className="h-8 text-xs" data-testid="select-swarm-sync-action">
+                <SelectTrigger aria-label="Sync action" className="h-8 text-xs" data-testid="select-swarm-sync-action">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -511,7 +517,7 @@ export function SwarmOpsPanel() {
               <div>
                 <Label className="text-[11px] text-muted-foreground">Formation</Label>
                 <Select value={formation} onValueChange={(v) => setFormation(v as FormationType)}>
-                  <SelectTrigger className="h-8 text-xs" data-testid="select-swarm-formation">
+                  <SelectTrigger aria-label="Formation" className="h-8 text-xs" data-testid="select-swarm-formation">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -524,11 +530,11 @@ export function SwarmOpsPanel() {
               </div>
               <div>
                 <Label className="text-[11px] text-muted-foreground">Spacing (m)</Label>
-                <Input value={spacing} onChange={(e) => setSpacing(e.target.value)} className="h-8 text-xs" data-testid="input-swarm-spacing" />
+                <Input aria-label="Spacing (m)" value={spacing} onChange={(e) => setSpacing(e.target.value)} className="h-8 text-xs" data-testid="input-swarm-spacing" />
               </div>
               <div>
                 <Label className="text-[11px] text-muted-foreground">Min Spacing for Crash Avoidance (m)</Label>
-                <Input value={minSpacing} onChange={(e) => setMinSpacing(e.target.value)} className="h-8 text-xs" data-testid="input-swarm-min-spacing" />
+                <Input aria-label="Min Spacing for Crash Avoidance (m)" value={minSpacing} onChange={(e) => setMinSpacing(e.target.value)} className="h-8 text-xs" data-testid="input-swarm-min-spacing" />
               </div>
               <div className="flex items-end">
                 <Button size="sm" variant="outline" onClick={buildFormationPlan} disabled={busy || participantCount === 0} className="w-full" data-testid="button-swarm-build-plan">
@@ -537,11 +543,11 @@ export function SwarmOpsPanel() {
               </div>
               <div>
                 <Label className="text-[11px] text-muted-foreground">Origin Latitude</Label>
-                <Input value={originLat} onChange={(e) => setOriginLat(e.target.value)} className="h-8 text-xs font-mono" placeholder="e.g. 36.0957" data-testid="input-swarm-origin-lat" />
+                <Input aria-label="Origin Latitude" value={originLat} onChange={(e) => setOriginLat(e.target.value)} className="h-8 text-xs font-mono" placeholder="e.g. 36.0957" data-testid="input-swarm-origin-lat" />
               </div>
               <div>
                 <Label className="text-[11px] text-muted-foreground">Origin Longitude</Label>
-                <Input value={originLng} onChange={(e) => setOriginLng(e.target.value)} className="h-8 text-xs font-mono" placeholder="e.g. -79.4378" data-testid="input-swarm-origin-lng" />
+                <Input aria-label="Origin Longitude" value={originLng} onChange={(e) => setOriginLng(e.target.value)} className="h-8 text-xs font-mono" placeholder="e.g. -79.4378" data-testid="input-swarm-origin-lng" />
               </div>
             </div>
 

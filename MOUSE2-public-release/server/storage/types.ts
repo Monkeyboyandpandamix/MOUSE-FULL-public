@@ -7,6 +7,8 @@ import type {
   InsertWaypoint,
   FlightLog,
   InsertFlightLog,
+  FlightSession,
+  InsertFlightSession,
   SensorData,
   InsertSensorData,
   MotorTelemetry,
@@ -22,6 +24,7 @@ import type {
   UserMessage,
   InsertUserMessage,
 } from "@shared/schema";
+import type { OpsInsertTypes, OpsKind, OpsRecordTypes } from "./opsRecords";
 
 export interface IStorage {
   getSetting(key: string): Promise<Settings | undefined>;
@@ -45,6 +48,12 @@ export interface IStorage {
   getRecentFlightLogs(limit: number): Promise<FlightLog[]>;
   deleteFlightLog(id: string): Promise<void>;
 
+  createFlightSession(session: InsertFlightSession): Promise<FlightSession>;
+  getActiveFlightSession(droneId?: string): Promise<FlightSession | undefined>;
+  getAllFlightSessions(): Promise<FlightSession[]>;
+  updateFlightSession(id: string, updates: Partial<FlightSession>): Promise<FlightSession | undefined>;
+  deleteFlightSession(id: string): Promise<void>;
+
   createSensorData(data: InsertSensorData): Promise<SensorData>;
   getRecentSensorData(sensorType: string, limit: number): Promise<SensorData[]>;
 
@@ -61,6 +70,13 @@ export interface IStorage {
   updateDrone(id: string, drone: Partial<InsertDrone>): Promise<Drone | undefined>;
   updateDroneLocation(id: string, latitude: number, longitude: number, altitude: number, heading: number): Promise<Drone | undefined>;
   deleteDrone(id: string): Promise<void>;
+
+  // Operations records (see storage/opsRecords.ts). Updates change only the given fields.
+  listOpsRecords<K extends OpsKind>(kind: K): Promise<OpsRecordTypes[K][]>;
+  createOpsRecord<K extends OpsKind>(kind: K, data: OpsInsertTypes[K]): Promise<OpsRecordTypes[K]>;
+  updateOpsRecord<K extends OpsKind>(kind: K, id: string, changes: Partial<OpsInsertTypes[K]>): Promise<OpsRecordTypes[K] | undefined>;
+  /** Deleting an aircraft also unlinks the batteries assigned to it. */
+  deleteOpsRecord(kind: OpsKind, id: string): Promise<void>;
 
   getMediaAsset(id: string): Promise<MediaAsset | undefined>;
   getMediaAssetsByDrone(droneId: string, limit?: number): Promise<MediaAsset[]>;

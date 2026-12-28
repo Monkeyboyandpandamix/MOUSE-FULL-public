@@ -1,4 +1,3 @@
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -9,7 +8,6 @@ import {
   Mic,
   Camera,
   Speaker,
-  Navigation,
   ArrowLeftRight,
 } from "lucide-react";
 import { type DeviceEnvironment } from "@/hooks/useDeviceContext";
@@ -40,8 +38,8 @@ export function DeviceContextBanner({
   const isController = environment === "ground_controller";
 
   const envColor = isController
-    ? "bg-blue-600/90 border-blue-500"
-    : "bg-emerald-600/90 border-emerald-500";
+    ? "bg-blue-700/90 border-blue-500"
+    : "bg-emerald-700/90 border-emerald-500";
 
   const netIcon = networkStatus === "connected"
     ? <Wifi className="h-3 w-3" />
@@ -62,7 +60,9 @@ export function DeviceContextBanner({
     (peripheralLabels as Record<string, string>)[val] ?? val;
 
   return (
-    <div
+    // A labelled landmark so its status is reachable by landmark navigation.
+    <aside
+      aria-label="Device environment"
       className={`flex items-center gap-2 px-2 py-1 text-white text-[10px] border-b ${envColor}`}
       data-testid="device-context-banner"
     >
@@ -97,7 +97,7 @@ export function DeviceContextBanner({
       <div className="hidden sm:flex items-center gap-2 opacity-80">
         <Tooltip>
           <TooltipTrigger asChild>
-            <div className="flex items-center gap-0.5">
+            <div tabIndex={0} className="flex items-center gap-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Mic className="h-3 w-3" />
               <span>{getMappingLabel(peripheralMappings.microphone)}</span>
             </div>
@@ -109,7 +109,7 @@ export function DeviceContextBanner({
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <div className="flex items-center gap-0.5">
+            <div tabIndex={0} className="flex items-center gap-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Camera className="h-3 w-3" />
               <span>{getMappingLabel(peripheralMappings.camera)}</span>
             </div>
@@ -121,7 +121,7 @@ export function DeviceContextBanner({
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <div className="flex items-center gap-0.5">
+            <div tabIndex={0} className="flex items-center gap-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Speaker className="h-3 w-3" />
               <span>{getMappingLabel(peripheralMappings.speaker)}</span>
             </div>
@@ -135,7 +135,7 @@ export function DeviceContextBanner({
       {!isOnboard && onToggleEnvironment && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
+            <Button aria-label="Switch device environment"
               variant="ghost"
               size="icon"
               className="h-5 w-5 text-white/80 hover:text-white hover:bg-white/20"
@@ -150,6 +150,6 @@ export function DeviceContextBanner({
           </TooltipContent>
         </Tooltip>
       )}
-    </div>
+    </aside>
   );
 }

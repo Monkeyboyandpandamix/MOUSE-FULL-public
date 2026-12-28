@@ -51,6 +51,23 @@ interface AudioStatusResponse {
   };
 }
 
+/**
+ * Fire-and-forget POST for teardown: `keepalive` lets it finish after the
+ * panel unmounts or the page goes away.
+ */
+function postKeepalive(url: string, body: Record<string, unknown> = {}): void {
+  try {
+    void fetch(url, {
+      method: "POST",
+      keepalive: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch((err) => console.warn(`[SpeakerPanel] ${url} on teardown failed:`, err));
+  } catch (err) {
+    console.warn(`[SpeakerPanel] ${url} on teardown failed:`, err);
+  }
+}
+
 interface SpeakerPanelProps {
   isControllerMode: boolean;
   micRoutedToDrone: boolean;
@@ -96,6 +113,16 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
   const suppressDroneMicPostRef = useRef(0);
   const lastUserDroneMicActionRef = useRef(0);
   const isStreamingRef = useRef(false);
+  // True while THIS panel instance started the server's live session (and has
+  // not stopped it). isStreamingRef cannot be used for that: WS updates set it
+  // when anyone goes live.
+  const ownsLiveSessionRef = useRef(false);
+  // Drone the talk session was joined for, so teardown leaves that session even
+  // if the selected drone changed meanwhile.
+  const talkSessionDroneIdRef = useRef<string | null>(null);
+  // Set by the unmount cleanup, so a start still awaiting the microphone
+  // prompt or the server does not go live after the panel is gone.
+  const unmountedRef = useRef(false);
   // Owner token for the sessionStorage `mouse_audio_sender` flag. Only the
   // SpeakerPanel instance that wrote the current value should be allowed to
   // clear it — otherwise a parallel instance (StrictMode double-mount, or a
@@ -110,6 +137,37 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
       // Always release our claim locally so a subsequent start can re-acquire.
       senderOwnerTokenRef.current = null;
     } catch {}
+  };
+
+  /**
+   * Stops this panel's broadcast without waiting: recorder, microphone and, if
+   * this instance started it, the server's live session and talk session. Used
+   * when the panel unmounts or the page is hidden mid-broadcast; without it the
+   * server kept a "live" session that no audio was sent to.
+   */
+  const releaseBroadcastOnTeardown = () => {
+    isStreamingRef.current = false;
+    if (mediaRecorderRef.current) {
+      try {
+        if (mediaRecorderRef.current.state !== "inactive") mediaRecorderRef.current.stop();
+      } catch {}
+      mediaRecorderRef.current = null;
+    }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((track) => track.stop());
+      micStreamRef.current = null;
+    }
+    if (ownsLiveSessionRef.current) {
+      ownsLiveSessionRef.current = false;
+      postKeepalive("/api/audio/live/stop");
+      const droneId = talkSessionDroneIdRef.current;
+      talkSessionDroneIdRef.current = null;
+      if (droneId) postKeepalive("/api/audio/session/leave", { droneId });
+    }
+    // If this tab was the active sender, clear the flag so the next mount
+    // doesn't suppress incoming audio forever, but only if THIS instance owns
+    // it, so a parallel SpeakerPanel instance keeps its claim.
+    clearSenderFlagIfOwner();
   };
 
   const applyAudioState = (state: AudioStatusResponse["state"]) => {
@@ -181,21 +239,25 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
       setAvailableVoices(voiceOptions);
     };
 
+    unmountedRef.current = false;
     loadVoices();
     speechSynthesis.onvoiceschanged = loadVoices;
     loadAudioStatus().catch((err) => console.warn("[SpeakerPanel] loadAudioStatus failed:", err));
     detectUsbDevices().catch((err) => console.warn("[SpeakerPanel] detectUsbDevices failed:", err));
+    // Closing or leaving the page does not unmount React components; end an
+    // active broadcast then too, so the server is not left "live".
+    const onPageHide = () => {
+      if (!ownsLiveSessionRef.current && !micStreamRef.current) return;
+      releaseBroadcastOnTeardown();
+      setIsRecording(false);
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
+      window.removeEventListener("pagehide", onPageHide);
       speechSynthesis.onvoiceschanged = null;
-      if (micStreamRef.current) {
-        micStreamRef.current.getTracks().forEach((track) => track.stop());
-        micStreamRef.current = null;
-      }
-      // If this tab is unmounted (navigation, hot reload, tab close) while
-      // it was the active sender, clear the flag so the next mount doesn't
-      // suppress incoming audio forever — but only if THIS instance owns it,
-      // so a parallel SpeakerPanel instance keeps its claim.
-      clearSenderFlagIfOwner();
+      // Leaving the panel (tab switch, navigation, hot reload) mid-broadcast.
+      unmountedRef.current = true;
+      releaseBroadcastOnTeardown();
     };
   }, []);
 
@@ -460,19 +522,37 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // The panel can be left while the browser's microphone prompt is open.
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       micStreamRef.current = stream;
       const result = await apiJson("/api/audio/live/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source: "operator-mic", deviceType: audioDevice }),
       });
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (result?.live?.active === true) postKeepalive("/api/audio/live/stop");
+        return;
+      }
+      if (result?.live?.active === true) ownsLiveSessionRef.current = true;
       const selectedDroneId = getSelectedDroneId();
       if (selectedDroneId) {
+        talkSessionDroneIdRef.current = selectedDroneId;
         await apiJson("/api/audio/session/join", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ droneId: selectedDroneId, mode: "talk" }),
         }).catch((err) => console.warn("[SpeakerPanel] session join failed:", err));
+        if (unmountedRef.current) {
+          // Teardown already stopped the live session; the join may have
+          // landed after its leave, so leave again (leaving is idempotent).
+          postKeepalive("/api/audio/session/leave", { droneId: selectedDroneId });
+          return;
+        }
       }
       if (result?.live?.active === true) {
         setIsRecording(true);
@@ -588,6 +668,15 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
       // step throws). Owner-aware so we don't clobber another instance.
       clearSenderFlagIfOwner();
       isStreamingRef.current = false;
+      // Undo whatever this attempt opened on the server, so it is not left
+      // live or holding a talk session with no sender.
+      if (ownsLiveSessionRef.current) {
+        ownsLiveSessionRef.current = false;
+        postKeepalive("/api/audio/live/stop");
+      }
+      const joinedDroneId = talkSessionDroneIdRef.current;
+      talkSessionDroneIdRef.current = null;
+      if (joinedDroneId) postKeepalive("/api/audio/session/leave", { droneId: joinedDroneId });
       toast.error(error?.message || "Microphone access denied");
     }
   };
@@ -612,8 +701,12 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
       micStreamRef.current.getTracks().forEach((track) => track.stop());
       micStreamRef.current = null;
     }
+    ownsLiveSessionRef.current = false;
+    // Leave the session that was joined, even if the selected drone changed since.
+    const joinedDroneId = talkSessionDroneIdRef.current;
+    talkSessionDroneIdRef.current = null;
     await apiJson("/api/audio/live/stop", { method: "POST" }).catch((err) => console.warn("[SpeakerPanel] live stop failed:", err));
-    const selectedDroneId = getSelectedDroneId();
+    const selectedDroneId = joinedDroneId ?? getSelectedDroneId();
     if (selectedDroneId) {
       await apiJson("/api/audio/session/leave", {
         method: "POST",
@@ -764,7 +857,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
               </div>
             </div>
             {micRoutedToDrone && (
-              <Badge className="bg-blue-500 text-[10px]" data-testid="badge-mic-routed">
+              <Badge className="bg-blue-700 text-white text-[10px]" data-testid="badge-mic-routed">
                 <Mic className="h-3 w-3 mr-1" />
                 <ArrowRight className="h-3 w-3 mr-1" />
                 <Speaker className="h-3 w-3" />
@@ -786,12 +879,13 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
             </div>
             <div className="flex items-center gap-2">
               {(isBroadcasting || isRecording || buzzerPlaying) && (
-                <Badge className="bg-destructive animate-pulse">
+                <Badge className="bg-destructive">
+                  <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
                   <Radio className="h-3 w-3 mr-1" />
                   ACTIVE
                 </Badge>
               )}
-              <Badge className="bg-emerald-500">CONNECTED</Badge>
+              <Badge className="bg-emerald-700 text-white">CONNECTED</Badge>
             </div>
           </div>
         </CardHeader>
@@ -832,7 +926,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
                 </Button>
               </div>
               <Select value={selectedUsbDevice} onValueChange={setSelectedUsbDevice}>
-                <SelectTrigger>
+                <SelectTrigger aria-label="USB Audio Device">
                   <SelectValue placeholder="Select USB device..." />
                 </SelectTrigger>
                 <SelectContent>
@@ -873,7 +967,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
               <Label>Output Volume</Label>
               <span className="text-sm text-muted-foreground font-mono">{volume[0]}%</span>
             </div>
-            <Slider 
+            <Slider aria-label="Output Volume" 
               value={volume} 
               onValueChange={setVolume}
               max={100} 
@@ -890,7 +984,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex items-center justify-center py-6">
-            <Button
+            <Button aria-label={isRecording ? "Stop recording" : "Start recording"}
               size="lg"
               variant={isRecording ? "destructive" : "default"}
               className="h-28 w-28 rounded-full text-lg"
@@ -927,7 +1021,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
               </CardTitle>
               <CardDescription>Receive audio from drone-mounted microphone for two-way communication</CardDescription>
             </div>
-            <Badge className={droneMicStatus === 'connected' ? "bg-emerald-500" : droneMicStatus === 'connecting' ? "bg-amber-500" : "bg-muted"}>
+            <Badge className={droneMicStatus === 'connected' ? "bg-emerald-700 text-white" : droneMicStatus === 'connecting' ? "bg-amber-700 text-white" : "bg-muted text-foreground"}>
               {droneMicStatus === 'connected' ? 'Connected' : droneMicStatus === 'connecting' ? 'Connecting...' : 'Disconnected'}
             </Badge>
           </div>
@@ -956,7 +1050,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
           {droneMicEnabled && (
             <>
               <div className="flex items-center justify-center py-4">
-                <Button
+                <Button aria-label={isListeningFromDrone ? "Stop listening to drone microphone" : "Listen to drone microphone"}
                   size="lg"
                   variant={isListeningFromDrone ? "secondary" : "outline"}
                   className={`h-20 w-20 rounded-full ${isListeningFromDrone ? 'ring-2 ring-primary ring-offset-2' : ''}`}
@@ -982,7 +1076,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
                   <Label>Drone Mic Volume</Label>
                   <span className="text-sm text-muted-foreground font-mono">{droneMicVolume[0]}%</span>
                 </div>
-                <Slider 
+                <Slider aria-label="Drone Mic Volume" 
                   value={droneMicVolume} 
                   onValueChange={setDroneMicVolume}
                   max={100} 
@@ -1014,7 +1108,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
             <div className="space-y-2">
               <Label>Voice Type</Label>
               <Select value={voiceType} onValueChange={setVoiceType}>
-                <SelectTrigger>
+                <SelectTrigger aria-label="Voice Type">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1030,7 +1124,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
                 <Label>Speed</Label>
                 <span className="text-xs text-muted-foreground">{speechRate[0].toFixed(1)}x</span>
               </div>
-              <Slider 
+              <Slider aria-label="Speed" 
                 value={speechRate} 
                 onValueChange={setSpeechRate}
                 min={0.5}
@@ -1043,7 +1137,7 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
                 <Label>Pitch</Label>
                 <span className="text-xs text-muted-foreground">{pitch[0].toFixed(1)}</span>
               </div>
-              <Slider 
+              <Slider aria-label="Pitch" 
                 value={pitch} 
                 onValueChange={setPitch}
                 min={0.5}
@@ -1124,14 +1218,14 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
         <CardContent className="space-y-3">
           {showAddMessage && (
             <div className="flex gap-2 p-3 bg-muted/50 rounded-lg">
-              <Input
+              <Input aria-label="Enter new quick message"
                 placeholder="Enter new quick message..."
                 value={newQuickMessage}
                 onChange={(e) => setNewQuickMessage(e.target.value)}
                 className="flex-1"
                 onKeyDown={(e) => e.key === 'Enter' && handleAddQuickMessage()}
               />
-              <Button size="sm" onClick={handleAddQuickMessage}>
+              <Button aria-label="Add quick message" size="sm" onClick={handleAddQuickMessage}>
                 <Check className="h-4 w-4" />
               </Button>
             </div>
@@ -1152,10 +1246,10 @@ export function SpeakerPanel({ isControllerMode, micRoutedToDrone }: SpeakerPane
                   <MessageSquare className="h-4 w-4 mr-2 shrink-0" />
                   <span className="truncate">{message.text}</span>
                 </Button>
-                <Button
+                <Button aria-label="Delete quick message"
                   variant="ghost"
                   size="icon"
-                  className="opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity"
                   onClick={() => handleDeleteQuickMessage(message.id)}
                 >
                   <Trash2 className="h-4 w-4 text-destructive" />

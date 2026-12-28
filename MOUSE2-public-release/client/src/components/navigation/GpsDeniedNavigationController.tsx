@@ -1,4 +1,12 @@
 import { useEffect, useRef } from "react";
+import { gpsFixUsable, fcNavigationSource, type FcNavSource } from "@shared/gpsDenied";
+
+/**
+ * Browser-side position ESTIMATE for display only (map breadcrumbs) when the
+ * flight controller has no position. It is never sent to the vehicle: the
+ * vehicle navigates without GPS through its own EKF source sets
+ * (docs/GPS_DENIED.md).
+ */
 
 interface GpsDeniedConfig {
   enabled: boolean;
@@ -65,6 +73,7 @@ export function GpsDeniedNavigationController() {
   const lastTelemetryTsRef = useRef<number>(Date.now());
   const lastGpsFixTsRef = useRef<number>(Date.now());
   const lastVioRef = useRef<VisualOdomUpdate | null>(null);
+  const fcSourceRef = useRef<FcNavSource>("unknown");
   const backtraceIndexRef = useRef<number | null>(null);
   const backtraceLastStepTsRef = useRef<number>(0);
   const lastPersistedLenRef = useRef<number>(0);
@@ -125,10 +134,14 @@ export function GpsDeniedNavigationController() {
           ? { lat: d.latitude, lng: d.longitude }
           : null);
 
-      const gpsSatellites = d.gpsSatellites ?? 99;
-      const hasReliableGps =
-        !!gpsPosition &&
-        (d.source !== "sim" || gpsSatellites >= configRef.current.minSatellites);
+      // The flight controller keeps reporting an EKF position while GPS is lost,
+      // so "a position is present" is not GPS health: use the GPS fix type and
+      // satellites. When GPS is lost but the FC still navigates (optical flow /
+      // VIO source set), its position is the best one and is followed as is.
+      const gpsOk = gpsFixUsable(d, configRef.current.minSatellites);
+      const fcSource = fcNavigationSource(d, configRef.current.minSatellites);
+      fcSourceRef.current = fcSource;
+      const hasReliableGps = !!gpsPosition && (gpsOk !== false || fcSource === "non_gps");
       const canBootstrapPose = !!gpsPosition && !poseRef.current;
 
       if ((hasReliableGps || canBootstrapPose) && gpsPosition) {
@@ -292,6 +305,9 @@ export function GpsDeniedNavigationController() {
           detail: {
             active: gpsLost && cfg.enabled,
             method: cfg.method,
+            // What the vehicle itself navigates on; the estimate above is display-only.
+            fcSource: fcSourceRef.current,
+            displayOnly: true,
             estimatedPosition: currentPose,
             breadcrumbs: breadcrumbsRef.current,
             backtracing: backtraceIndexRef.current != null,

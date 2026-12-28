@@ -6,19 +6,6 @@ interface RolePermissions {
   [role: string]: string[];
 }
 
-interface User {
-  id: string;
-  username: string;
-  fullName: string;
-  role: string;
-  enabled: boolean;
-}
-
-interface Session {
-  user: User | null;
-  isLoggedIn: boolean;
-}
-
 export function usePermissions() {
   const { session } = useAppState();
 

@@ -9,12 +9,12 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Checkbox } from "@/components/ui/checkbox";
-import { 
-  Users, 
-  UserPlus, 
-  Trash2, 
-  Shield, 
-  ShieldCheck, 
+import {
+  Users,
+  UserPlus,
+  Trash2,
+  Shield,
+  ShieldCheck,
   ShieldAlert,
   Key,
   LogOut,
@@ -29,7 +29,6 @@ import {
   Settings,
   UsersRound,
   Plus,
-  X
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
@@ -49,11 +48,8 @@ interface User {
   createdAt: string;
   lastLogin: string | null;
   enabled: boolean;
-}
-
-interface CurrentSession {
-  user: User | null;
-  isLoggedIn: boolean;
+  /** Milliseconds left on a login lockout (RI-R3b); 0 or absent when not locked. */
+  lockedForMs?: number;
 }
 
 interface UserGroup {
@@ -262,6 +258,20 @@ export function UserAccessPanel() {
       toast.success("User deleted");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to delete user");
+    }
+  };
+
+  const handleUnlockUser = async (id: string) => {
+    try {
+      const response = await fetch(`/api/admin/users/${id}/unlock`, { method: 'POST' });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.success === false) {
+        throw new Error(payload?.error || "Failed to unlock user");
+      }
+      setUsers(prev => prev.map(u => (u.id === id ? { ...u, lockedForMs: 0 } : u)));
+      toast.success(payload?.wasLocked ? "Login lockout cleared" : "Account was not locked");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to unlock user");
     }
   };
 
@@ -538,7 +548,7 @@ export function UserAccessPanel() {
             <div className="mx-auto w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mb-4">
               <Lock className="h-8 w-8 text-primary" />
             </div>
-            <CardTitle className="text-2xl">M.O.U.S.E GCS Login</CardTitle>
+            <CardTitle className="text-2xl"><h1>M.O.U.S.E GCS Login</h1></CardTitle>
             <CardDescription>Enter your credentials to access the ground control station</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -569,7 +579,7 @@ export function UserAccessPanel() {
                   placeholder="Enter password"
                   data-testid="input-login-password"
                 />
-                <Button 
+                <Button aria-label={showPassword ? "Hide password" : "Show password"} 
                   type="button"
                   variant="ghost" 
                   size="icon"
@@ -605,10 +615,10 @@ export function UserAccessPanel() {
       <div className="w-80 border-r border-border bg-card/50 flex flex-col shrink-0">
         <div className="p-4 border-b border-border">
           <div className="flex items-center justify-between mb-2">
-            <h3 className="font-bold text-lg flex items-center gap-2">
+            <h2 className="font-bold text-lg flex items-center gap-2">
               <Users className="h-5 w-5 text-primary" />
               User Management
-            </h3>
+            </h2>
             {isAdmin && (
               <Dialog open={showNewUserDialog} onOpenChange={setShowNewUserDialog}>
                 <DialogTrigger asChild>
@@ -625,7 +635,7 @@ export function UserAccessPanel() {
                   <div className="space-y-4 py-4">
                     <div className="space-y-2">
                       <Label>Username</Label>
-                      <Input 
+                      <Input aria-label="Username" 
                         value={newUser.username}
                         onChange={(e) => setNewUser(prev => ({ ...prev, username: e.target.value }))}
                         placeholder="Enter username (min 3 chars)"
@@ -634,7 +644,7 @@ export function UserAccessPanel() {
                     </div>
                     <div className="space-y-2">
                       <Label>Full Name</Label>
-                      <Input 
+                      <Input aria-label="Full Name" 
                         value={newUser.fullName}
                         onChange={(e) => setNewUser(prev => ({ ...prev, fullName: e.target.value }))}
                         placeholder="Enter full name (e.g. John Smith)"
@@ -643,7 +653,7 @@ export function UserAccessPanel() {
                     </div>
                     <div className="space-y-2">
                       <Label>Password</Label>
-                      <Input 
+                      <Input aria-label="Password" 
                         type="password"
                         value={newUser.password}
                         onChange={(e) => setNewUser(prev => ({ ...prev, password: e.target.value }))}
@@ -653,7 +663,7 @@ export function UserAccessPanel() {
                     </div>
                     <div className="space-y-2">
                       <Label>Confirm Password</Label>
-                      <Input 
+                      <Input aria-label="Confirm Password" 
                         type="password"
                         value={newUser.confirmPassword}
                         onChange={(e) => setNewUser(prev => ({ ...prev, confirmPassword: e.target.value }))}
@@ -667,7 +677,7 @@ export function UserAccessPanel() {
                         value={newUser.role}
                         onValueChange={(v) => setNewUser(prev => ({ ...prev, role: v as any }))}
                       >
-                        <SelectTrigger data-testid="select-new-role">
+                        <SelectTrigger aria-label="Role" data-testid="select-new-role">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -721,6 +731,11 @@ export function UserAccessPanel() {
                             {user.id === session.user?.id && (
                               <Badge variant="outline" className="text-[10px]">You</Badge>
                             )}
+                            {(user.lockedForMs ?? 0) > 0 && (
+                              <Badge variant="destructive" className="text-[10px]" data-testid={`badge-locked-${user.id}`}>
+                                Locked {Math.ceil((user.lockedForMs ?? 0) / 60000)} min
+                              </Badge>
+                            )}
                           </div>
                           <p className="text-[10px] text-muted-foreground">
                             @{user.username} · {user.lastLogin 
@@ -732,7 +747,7 @@ export function UserAccessPanel() {
                       </div>
                       {isAdmin && (
                         <div className="flex gap-1">
-                          <Button 
+                          <Button aria-label={`Edit ${user.username}`} 
                             size="icon" 
                             variant="ghost" 
                             className="h-6 w-6"
@@ -741,7 +756,7 @@ export function UserAccessPanel() {
                           >
                             <Edit className="h-3 w-3" />
                           </Button>
-                          <Button 
+                          <Button aria-label={`Reset password for ${user.username}`} 
                             size="icon" 
                             variant="ghost" 
                             className="h-6 w-6"
@@ -750,8 +765,21 @@ export function UserAccessPanel() {
                           >
                             <RefreshCw className="h-3 w-3" />
                           </Button>
+                          {(user.lockedForMs ?? 0) > 0 && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-6 w-6"
+                              onClick={() => handleUnlockUser(user.id)}
+                              title="Clear login lockout"
+                              aria-label={`Clear login lockout for ${user.username}`}
+                              data-testid={`button-unlock-user-${user.id}`}
+                            >
+                              <Lock className="h-3 w-3" />
+                            </Button>
+                          )}
                           {user.id !== session.user?.id && (
-                            <Button 
+                            <Button aria-label={`Delete ${user.username}`} 
                               size="icon" 
                               variant="ghost" 
                               className="h-6 w-6 text-red-500"
@@ -771,7 +799,7 @@ export function UserAccessPanel() {
                           value={user.role}
                           onValueChange={(v) => handleChangeRole(user.id, v as any)}
                         >
-                          <SelectTrigger className="h-7 text-xs w-24" data-testid={`select-role-${user.id}`}>
+                          <SelectTrigger aria-label={`Role for ${user.username}`} className="h-7 text-xs w-24" data-testid={`select-role-${user.id}`}>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -782,7 +810,7 @@ export function UserAccessPanel() {
                         </Select>
                         <div className="flex items-center gap-2">
                           <span className="text-xs text-muted-foreground">Enabled</span>
-                          <Switch 
+                          <Switch aria-label="Enabled" 
                             checked={user.enabled}
                             onCheckedChange={(v) => handleToggleUser(user.id, v)}
                             disabled={user.id === session.user?.id}
@@ -901,7 +929,7 @@ export function UserAccessPanel() {
                             <div className="space-y-4">
                               <div className="space-y-2">
                                 <Label>Group Name</Label>
-                                <Input
+                                <Input aria-label="Group Name"
                                   placeholder="e.g., Pilots, Ground Crew, Night Shift"
                                   value={newGroupName}
                                   onChange={(e) => setNewGroupName(e.target.value)}
@@ -911,7 +939,7 @@ export function UserAccessPanel() {
                               <div className="space-y-2">
                                 <Label>Default Role</Label>
                                 <Select value={selectedGroupRole} onValueChange={setSelectedGroupRole}>
-                                  <SelectTrigger data-testid="select-group-role">
+                                  <SelectTrigger aria-label="Default Role" data-testid="select-group-role">
                                     <SelectValue placeholder="Select role" />
                                   </SelectTrigger>
                                   <SelectContent>
@@ -926,19 +954,18 @@ export function UserAccessPanel() {
                                 <Label>Members ({selectedGroupMembers.length} selected)</Label>
                                 <ScrollArea className="h-32 border rounded-md p-2">
                                   {users.filter(u => u.enabled).map(user => (
-                                    <div 
-                                      key={user.id} 
+                                    <label
+                                      key={user.id}
                                       className="flex items-center gap-2 py-1.5 px-2 hover:bg-muted rounded cursor-pointer"
-                                      onClick={() => toggleGroupMember(user.id)}
                                       data-testid={`checkbox-group-member-${user.id}`}
                                     >
-                                      <Checkbox 
+                                      <Checkbox aria-label={`Member: ${user.fullName || user.username}`} 
                                         checked={selectedGroupMembers.includes(user.id)}
                                         onCheckedChange={() => toggleGroupMember(user.id)}
                                       />
                                       <span className="text-sm flex-1">{user.fullName || user.username}</span>
                                       <Badge variant="outline" className="text-[10px]">{user.role}</Badge>
-                                    </div>
+                                    </label>
                                   ))}
                                 </ScrollArea>
                               </div>
@@ -998,7 +1025,7 @@ export function UserAccessPanel() {
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
-                              <Button 
+                              <Button aria-label={`Edit group ${group.name}`} 
                                 variant="ghost" 
                                 size="icon" 
                                 className="h-8 w-8"
@@ -1007,7 +1034,7 @@ export function UserAccessPanel() {
                               >
                                 <Edit className="h-4 w-4" />
                               </Button>
-                              <Button 
+                              <Button aria-label={`Delete group ${group.name}`} 
                                 variant="ghost" 
                                 size="icon" 
                                 className="h-8 w-8 text-destructive hover:text-destructive"
@@ -1038,7 +1065,7 @@ export function UserAccessPanel() {
                 <div className="space-y-4">
                   <div className="space-y-2">
                     <Label>Group Name</Label>
-                    <Input
+                    <Input aria-label="Group Name"
                       placeholder="Group name"
                       value={editGroupName}
                       onChange={(e) => setEditGroupName(e.target.value)}
@@ -1048,7 +1075,7 @@ export function UserAccessPanel() {
                   <div className="space-y-2">
                     <Label>Default Role</Label>
                     <Select value={selectedGroupRole} onValueChange={setSelectedGroupRole}>
-                      <SelectTrigger data-testid="select-edit-group-role">
+                      <SelectTrigger aria-label="Default Role" data-testid="select-edit-group-role">
                         <SelectValue placeholder="Select role" />
                       </SelectTrigger>
                       <SelectContent>
@@ -1062,19 +1089,18 @@ export function UserAccessPanel() {
                     <Label>Members ({selectedGroupMembers.length} selected)</Label>
                     <ScrollArea className="h-32 border rounded-md p-2">
                       {users.filter(u => u.enabled).map(user => (
-                        <div 
-                          key={user.id} 
+                        <label
+                          key={user.id}
                           className="flex items-center gap-2 py-1.5 px-2 hover:bg-muted rounded cursor-pointer"
-                          onClick={() => toggleGroupMember(user.id)}
                           data-testid={`checkbox-edit-group-member-${user.id}`}
                         >
-                          <Checkbox 
+                          <Checkbox aria-label={`Member: ${user.fullName || user.username}`} 
                             checked={selectedGroupMembers.includes(user.id)}
                             onCheckedChange={() => toggleGroupMember(user.id)}
                           />
                           <span className="text-sm flex-1">{user.fullName || user.username}</span>
                           <Badge variant="outline" className="text-[10px]">{user.role}</Badge>
-                        </div>
+                        </label>
                       ))}
                     </ScrollArea>
                   </div>
@@ -1168,7 +1194,7 @@ export function UserAccessPanel() {
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label>Username</Label>
-              <Input 
+              <Input aria-label="Username" 
                 value={editForm.username}
                 onChange={(e) => setEditForm(prev => ({ ...prev, username: e.target.value }))}
                 placeholder="Enter new username"
@@ -1177,7 +1203,7 @@ export function UserAccessPanel() {
             </div>
             <div className="space-y-2">
               <Label>New Password (leave blank to keep current)</Label>
-              <Input 
+              <Input aria-label="New Password (leave blank to keep current)" 
                 type="password"
                 value={editForm.newPassword}
                 onChange={(e) => setEditForm(prev => ({ ...prev, newPassword: e.target.value }))}
@@ -1188,7 +1214,7 @@ export function UserAccessPanel() {
             {editForm.newPassword && (
               <div className="space-y-2">
                 <Label>Confirm New Password</Label>
-                <Input 
+                <Input aria-label="Confirm New Password" 
                   type="password"
                   value={editForm.confirmPassword}
                   onChange={(e) => setEditForm(prev => ({ ...prev, confirmPassword: e.target.value }))}
@@ -1219,7 +1245,7 @@ export function UserAccessPanel() {
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label>New Password</Label>
-              <Input 
+              <Input aria-label="New Password" 
                 type="password"
                 value={editForm.newPassword}
                 onChange={(e) => setEditForm(prev => ({ ...prev, newPassword: e.target.value }))}
@@ -1229,7 +1255,7 @@ export function UserAccessPanel() {
             </div>
             <div className="space-y-2">
               <Label>Confirm New Password</Label>
-              <Input 
+              <Input aria-label="Confirm New Password" 
                 type="password"
                 value={editForm.confirmPassword}
                 onChange={(e) => setEditForm(prev => ({ ...prev, confirmPassword: e.target.value }))}

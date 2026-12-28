@@ -1,20 +1,27 @@
-import { useState, useRef, useEffect, useCallback, type MouseEvent } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, type MouseEvent, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
+import { clampPan, panWithKey } from "@/lib/imagePan";
 import { logWarn } from "@/lib/logErr";
-import { Maximize2, Minimize2, Eye, EyeOff, Flame, ZoomIn, ZoomOut, RotateCcw, Camera, Video, Laptop, Settings2, Crosshair, Move, Upload, Check, Loader2, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Target } from "lucide-react";
+import { Maximize2, Minimize2, EyeOff, Flame, ZoomIn, ZoomOut, RotateCcw, Camera, Video, Laptop, Settings2, Crosshair, Move, Loader2, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
+import { followStateLabel, useFollowStatus } from "@/lib/followApi";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAppState } from "@/contexts/AppStateContext";
+import { useTelemetry } from "@/contexts/TelemetryContext";
+import { formatHudTelemetry } from "@/lib/hudTelemetry";
 import * as tf from "@tensorflow/tfjs";
 import * as cocoSsd from "@tensorflow-models/coco-ssd";
 import { AERIAL_CONFIDENCE_BOOST as SHARED_AERIAL_CONFIDENCE_BOOST } from "@/hooks/useObjectDetection";
 import { ARHudOverlay } from "./ARHudOverlay";
 import aerialImg from "@assets/generated_images/aerial_drone_view_of_a_suburban_street_with_overlaid_bounding_boxes.png";
 import fpvImg from "@assets/generated_images/fpv_drone_view_forward_facing_with_horizon.png";
+import { clickOnEnterOrSpace, arrowKeyMove } from "@/lib/a11y";
+import { readStoredObject } from "@/lib/storedJson";
+import { readAsDataUrl, reportCaptureOutcome, uploadCapture } from "./mediaCapture";
 
 const COCO_TO_TYPE: Record<string, "person" | "vehicle" | "animal" | "aircraft" | "unknown"> = {
   person: "person",
@@ -96,8 +103,25 @@ const defaultCameraConfig: CameraConfig = {
   streamEnabled: false
 };
 
+const CAMERA_POSITION_KEY = "mouse_camera_position_v2";
+// Right of the map's FAA overlays column (16 + 288 + 8 px).
+const CAMERA_DEFAULT_X = 312;
+
+/** Cameras on the drone: the choice is saved for everyone flying it. The laptop webcam is not one. */
+const SHARED_CAMERAS = ["gimbal", "thermal", "fpv", "stream"] as const;
+type SharedCamera = (typeof SHARED_CAMERAS)[number];
+
+type FeedStatus = "live" | "demo" | "none";
+const FEED_STATUS_TEXT: Record<FeedStatus, string> = { live: "LIVE", demo: "DEMO", none: "NO FEED" };
+
+function stopMediaStream(stream: MediaStream | null): void {
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
 export function VideoFeed() {
   const { selectedDrone } = useAppState();
+  // UX-2: the HUD shows reported values only ("--" when unknown), never fixed numbers.
+  const hud = formatHudTelemetry(useTelemetry());
   const [isMain, setIsMain] = useState(false);
   const [visible, setVisible] = useState(true);
   const [activeCam, setActiveCam] = useState<'gimbal' | 'thermal' | 'fpv' | 'webcam' | 'stream'>('gimbal');
@@ -110,6 +134,8 @@ export function VideoFeed() {
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const [showPlaceholder, setShowPlaceholder] = useState(true);
+  // The demo image branch: not a placeholder, not a live webcam/RTSP feed.
+  const isDemoFeed = !showPlaceholder && activeCam !== 'webcam' && activeCam !== 'stream';
   const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
   const [webcamError, setWebcamError] = useState<string | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
@@ -121,24 +147,33 @@ export function VideoFeed() {
   const [gimbalPitch, setGimbalPitch] = useState(-45);
   const [gimbalYaw, setGimbalYaw] = useState(0);
   const [gimbalAutoFollow, setGimbalAutoFollow] = useState(false);
+  // While the AI follow program runs it points the camera itself (gimbal or
+  // vehicle yaw); the browser gimbal loop below must not fight it.
+  const followSession = useFollowStatus();
+  const aiFollowRunning = Boolean(followSession?.running);
   const [arHudEnabled, setArHudEnabled] = useState(() => {
     const saved = localStorage.getItem('mouse_ar_hud_enabled');
     return saved === 'true';
   });
   const gimbalIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   
-  // Draggable position state - bottom-left corner by default
+  // Draggable position state. The default is worked out from the map once the
+  // panel has mounted (see defaultCameraPosition); v1 stored { x: 16, y: 220 },
+  // right over the ADS-B panel, for everyone, so it is not read any more.
   const [position, setPosition] = useState(() => {
-    const saved = localStorage.getItem('mouse_camera_position');
-    return saved ? JSON.parse(saved) : { x: 16, y: 220 };
+    localStorage.removeItem('mouse_camera_position');
+    const saved = readStoredObject<{ x: number; y: number }>(CAMERA_POSITION_KEY);
+    return typeof saved?.x === "number" && typeof saved?.y === "number" ? { x: saved.x, y: saved.y } : { x: 16, y: 220 };
   });
   const [isDraggingPanel, setIsDraggingPanel] = useState(false);
   const [panelDragStart, setPanelDragStart] = useState({ x: 0, y: 0 });
   
   // Recording state
-  const [recordedChunks, setRecordedChunks] = useState<Blob[]>([]);
   const [isUploading, setIsUploading] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
+  // When the recording started: the recorder's onstop callback is created at
+  // start, so the duration state it captured was always 0.
+  const recordingStartedAtRef = useRef(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   
@@ -150,6 +185,22 @@ export function VideoFeed() {
   const trackedObjectsRef = useRef<Map<string, TrackedObject>>(new Map());
   const objectIdCounterRef = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  // Bottom of the map, right of the FAA overlays column, so the feed starts
+  // over no other control (WCAG 2.4.11; see MapInterface's panel slots).
+  const defaultCameraPosition = useCallback(() => {
+    const el = containerRef.current;
+    const parent = el?.parentElement;
+    if (!el || !parent) return { x: 16, y: 220 };
+    const w = el.offsetWidth || 320;
+    const h = el.offsetHeight || 192;
+    return {
+      x: Math.max(16, Math.min(CAMERA_DEFAULT_X, parent.clientWidth - w - 64)),
+      y: Math.max(16, parent.clientHeight - h - 48),
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!localStorage.getItem(CAMERA_POSITION_KEY)) setPosition(defaultCameraPosition());
+  }, [defaultCameraPosition]);
   const lockedObjectIdRef = useRef<string | null>(null);
   const frameCountRef = useRef(0);
   const globalMotionRef = useRef({ dx: 0, dy: 0 });
@@ -183,6 +234,11 @@ export function VideoFeed() {
     const loadCameraSettings = async () => {
       try {
         const url = droneId ? `/api/camera-settings?droneId=${encodeURIComponent(droneId)}` : "/api/camera-settings";
+        // CAM-SETTINGS-CLOBBER: saving is enabled only after the stored settings
+        // were read. It used to be enabled in `finally`, so after a failed read
+        // the first camera change saved the defaults (empty stream URL, default
+        // model) over the drone's stored settings.
+        cameraSettingsHydratedRef.current = false;
         const response = await fetch(url);
         if (!response.ok) return;
         const data = await response.json().catch(() => null);
@@ -195,16 +251,19 @@ export function VideoFeed() {
           streamUrl: String(data.streamUrl || ""),
           streamEnabled: Boolean(data.streamEnabled),
         });
-        if (["gimbal", "thermal", "fpv", "webcam", "stream"].includes(String(data.activeCamera || ""))) {
-          setActiveCam(data.activeCamera);
+        const storedCam = String(data.activeCamera || "");
+        if ((SHARED_CAMERAS as readonly string[]).includes(storedCam)) {
+          setActiveCam(storedCam as SharedCamera);
+        } else if (storedCam === "webcam") {
+          // Saved by an older version: the laptop camera belongs to one browser.
+          setActiveCam("gimbal");
         }
         setStreamUrl(String(data.streamUrl || ""));
         if (typeof data.gimbalPitch === "number") setGimbalPitch(data.gimbalPitch);
         if (typeof data.gimbalYaw === "number") setGimbalYaw(data.gimbalYaw);
+        cameraSettingsHydratedRef.current = true;
       } catch (error) {
         console.warn("[VideoFeed] failed to load camera settings:", error);
-      } finally {
-        cameraSettingsHydratedRef.current = true;
       }
     };
     void loadCameraSettings();
@@ -222,7 +281,10 @@ export function VideoFeed() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           droneId: droneId || undefined,
-          activeCamera: activeCam,
+          // The camera choice is shared by everyone flying this drone; the laptop
+          // camera is local to this browser, so choosing it is never saved (it
+          // turned on other operators' cameras when they opened the map).
+          ...(activeCam === 'webcam' ? {} : { activeCamera: activeCam }),
           gimbalPitch,
           gimbalYaw,
           recordingEnabled: isRecording,
@@ -241,49 +303,90 @@ export function VideoFeed() {
   }, [activeCam, gimbalPitch, gimbalYaw, isRecording, cameraConfig]);
 
   useEffect(() => {
-    localStorage.setItem('mouse_camera_position', JSON.stringify(position));
+    localStorage.setItem(CAMERA_POSITION_KEY, JSON.stringify(position));
   }, [position]);
+
+  // The webcam stream is kept in a ref as well as in state, so the cleanup and
+  // the getUserMedia callback see the current stream. The old cleanup captured
+  // the stream of an earlier render (still null), so the camera stayed on after
+  // the panel unmounted and a second stream was opened on return.
+  const webcamStreamRef = useRef<MediaStream | null>(null);
+  const webcamRequestRef = useRef(0);
+  const activeCamRef = useRef(activeCam);
+  activeCamRef.current = activeCam;
+  const unmountedRef = useRef(false);
+
+  const stopWebcam = useCallback(() => {
+    webcamRequestRef.current += 1; // a getUserMedia still waiting is no longer wanted
+    stopMediaStream(webcamStreamRef.current);
+    webcamStreamRef.current = null;
+    setWebcamStream(null);
+  }, []);
+
+  const startWebcam = async () => {
+    const request = ++webcamRequestRef.current;
+    try {
+      setWebcamError(null);
+      const stream = await navigator.mediaDevices.getUserMedia({ 
+        video: { 
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          facingMode: 'environment'
+        } 
+      });
+      // Switched camera, closed the panel or asked again while the permission
+      // prompt was open: release this stream instead of leaving it running.
+      if (request !== webcamRequestRef.current || unmountedRef.current || activeCamRef.current !== 'webcam') {
+        stopMediaStream(stream);
+        return;
+      }
+      stopMediaStream(webcamStreamRef.current);
+      webcamStreamRef.current = stream;
+      setWebcamStream(stream);
+      setIsDetecting(true);
+      toast.success("Laptop camera connected - detection active");
+    } catch (err: any) {
+      if (request !== webcamRequestRef.current) return;
+      console.error("Webcam error:", err);
+      setWebcamError(err.message || "Failed to access camera");
+      toast.error("Could not access camera. Check permissions.");
+    }
+  };
 
   useEffect(() => {
     if (activeCam === 'webcam') {
-      startWebcam();
-    } else {
-      stopWebcam();
-      setIsDetecting(false);
-      setDetectedObjects([]);
+      void startWebcam();
+      return;
     }
-    return () => stopWebcam();
+    stopWebcam();
+    setIsDetecting(false);
+    setDetectedObjects([]);
   }, [activeCam]);
 
+  // Unmount (another tab, Feeds page closed): release the camera.
   useEffect(() => {
-    if (videoRef.current && webcamStream) {
-      videoRef.current.srcObject = webcamStream;
-      
-      const updateDimensions = () => {
-        if (videoRef.current && videoRef.current.videoWidth > 0) {
-          const nextWidth = videoRef.current.videoWidth;
-          const nextHeight = videoRef.current.videoHeight;
-          setVideoDimensions((prev) => {
-            if (prev.width === nextWidth && prev.height === nextHeight) {
-              return prev;
-            }
-            return {
-              width: nextWidth,
-              height: nextHeight,
-            };
-          });
-        }
-      };
-      
-      videoRef.current.onloadedmetadata = updateDimensions;
-      videoRef.current.onresize = updateDimensions;
-      return () => {
-        if (videoRef.current) {
-          videoRef.current.onloadedmetadata = null;
-          videoRef.current.onresize = null;
-        }
-      };
-    }
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      stopWebcam();
+    };
+  }, [stopWebcam]);
+
+  // A callback ref attaches the stream to every <video> element that mounts:
+  // Hide/Show mounts a new one, which an effect keyed on the stream never saw
+  // (the video stayed black while detection still read "DETECT ON").
+  const attachWebcamVideo = useCallback((video: HTMLVideoElement | null) => {
+    videoRef.current = video;
+    if (!video || !webcamStream) return;
+    if (video.srcObject !== webcamStream) video.srcObject = webcamStream;
+    const updateDimensions = () => {
+      if (video.videoWidth <= 0) return;
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      setVideoDimensions((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    video.onloadedmetadata = updateDimensions;
+    video.onresize = updateDimensions;
   }, [webcamStream]);
 
   useEffect(() => {
@@ -1149,33 +1252,6 @@ export function VideoFeed() {
     setDetectedObjects(prev => [...prev]);
   };
 
-  const startWebcam = async () => {
-    try {
-      setWebcamError(null);
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { 
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-          facingMode: 'environment'
-        } 
-      });
-      setWebcamStream(stream);
-      setIsDetecting(true);
-      toast.success("Laptop camera connected - detection active");
-    } catch (err: any) {
-      console.error("Webcam error:", err);
-      setWebcamError(err.message || "Failed to access camera");
-      toast.error("Could not access camera. Check permissions.");
-    }
-  };
-
-  const stopWebcam = () => {
-    if (webcamStream) {
-      webcamStream.getTracks().forEach(track => track.stop());
-      setWebcamStream(null);
-    }
-  };
-
   const handleZoomIn = () => {
     setZoom([Math.min(zoom[0] + 0.5, 5)]);
   };
@@ -1267,16 +1343,24 @@ export function VideoFeed() {
   }, [sendGimbalCommand]);
 
   const toggleAutoFollow = useCallback(() => {
+    if (aiFollowRunning && !gimbalAutoFollow) {
+      toast.info("AI follow is running and points the camera itself; gimbal auto-follow stays off");
+      return;
+    }
     setGimbalAutoFollow(prev => !prev);
     if (!gimbalAutoFollow) {
       toast.success("Auto-follow enabled — gimbal tracks locked target");
     } else {
       toast.info("Auto-follow disabled");
     }
-  }, [gimbalAutoFollow]);
+  }, [gimbalAutoFollow, aiFollowRunning]);
 
   useEffect(() => {
-    if (!gimbalAutoFollow) {
+    if (aiFollowRunning && gimbalAutoFollow) setGimbalAutoFollow(false);
+  }, [aiFollowRunning, gimbalAutoFollow]);
+
+  useEffect(() => {
+    if (!gimbalAutoFollow || aiFollowRunning) {
       if (gimbalIntervalRef.current) clearInterval(gimbalIntervalRef.current);
       return;
     }
@@ -1315,7 +1399,7 @@ export function VideoFeed() {
     return () => {
       if (gimbalIntervalRef.current) clearInterval(gimbalIntervalRef.current);
     };
-  }, [gimbalAutoFollow, detectedObjects, videoDimensions, gimbalYaw, gimbalPitch, sendGimbalCommand]);
+  }, [gimbalAutoFollow, aiFollowRunning, detectedObjects, videoDimensions, gimbalYaw, gimbalPitch, sendGimbalCommand]);
 
   const handleMouseDown = (e: MouseEvent<HTMLDivElement>) => {
     if (zoom[0] > 1) {
@@ -1337,6 +1421,23 @@ export function VideoFeed() {
   const handleMouseUp = () => {
     setIsDragging(false);
   };
+
+  // Keyboard alternative to dragging the zoomed image (WCAG 2.1.1).
+  const handleImageKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || zoom[0] <= 1) return;
+    const move = arrowKeyMove(e);
+    if (!move) return;
+    e.preventDefault();
+    const next = panWithKey({ x: panX, y: panY }, zoom[0], move);
+    setPanX(next.x);
+    setPanY(next.y);
+  };
+
+  // Zooming out shrinks the allowed pan; keep the image inside it.
+  useEffect(() => {
+    setPanX((x) => clampPan(x, zoom[0]));
+    setPanY((y) => clampPan(y, zoom[0]));
+  }, [zoom]);
 
   // Panel dragging handlers
   const handlePanelDragStart = (e: MouseEvent<HTMLButtonElement>) => {
@@ -1370,6 +1471,20 @@ export function VideoFeed() {
     };
   }, [isDraggingPanel, panelDragStart]);
 
+  /** Where and how a capture was taken, for its media-library entry. */
+  const captureContext = () => {
+    const telemetry = (window as any).__currentTelemetry || {};
+    return {
+      latitude: telemetry.latitude || null,
+      longitude: telemetry.longitude || null,
+      altitude: telemetry.altitude || null,
+      heading: telemetry.heading || null,
+      cameraMode: activeCam,
+      zoomLevel: zoom[0],
+      capturedAt: new Date().toISOString(),
+    };
+  };
+
   // Snapshot functionality
   const handleSnapshot = async () => {
     try {
@@ -1396,7 +1511,7 @@ export function VideoFeed() {
           ctx.fillStyle = '#fff';
           ctx.font = '24px monospace';
           ctx.fillText(`M.O.U.S.E. GCS Snapshot - ${new Date().toISOString()}`, 50, 100);
-          ctx.fillText(`Camera: ${activeCam.toUpperCase()} | Mode: ${thermalMode ? 'THERMAL' : 'NORMAL'}`, 50, 150);
+          ctx.fillText(`Camera: ${activeCam.toUpperCase()} | Mode: ${activeCam === 'thermal' ? 'THERMAL' : thermalMode ? 'THERMAL-STYLE FILTER (not thermal data)' : 'NORMAL'}`, 50, 150);
           imageData = canvas.toDataURL('image/png');
         }
       }
@@ -1412,74 +1527,18 @@ export function VideoFeed() {
         link.href = imageData;
         link.click();
         
-        // Get current telemetry for location tagging
-        const currentTelemetry = (window as any).__currentTelemetry || {};
-        
-        // Save to database first
-        let driveFileId: string | undefined;
-        let driveLink: string | undefined;
-        let storagePath: string | undefined;
-        let pendingSync = false;
-        
-        try {
-          // Upload to Google Drive
-          const driveResponse = await fetch('/api/drive/upload', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fileName: filename,
-              mimeType: 'image/png',
-              data: base64Data
-            })
-          });
-          
-          if (driveResponse.ok) {
-            const driveResult = await driveResponse.json();
-            driveFileId = driveResult.fileId;
-            driveLink = driveResult.webViewLink;
-            storagePath = driveResult.storagePath || driveResult.localPath || driveResult.webViewLink;
-            pendingSync = Boolean(driveResult.pending);
-          }
-        } catch {
-          // Drive upload failed, continue with database save
-          pendingSync = true;
-        }
-        
-        // Save metadata to database
-        try {
-          await fetch('/api/media', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              type: thermalMode ? 'thermal_photo' : 'photo',
-              filename,
-              mimeType: 'image/png',
-              fileSize: Math.ceil(base64Data.length * 0.75),
-              storagePath: storagePath || null,
-              driveFileId,
-              driveLink,
-              latitude: currentTelemetry.latitude || null,
-              longitude: currentTelemetry.longitude || null,
-              altitude: currentTelemetry.altitude || null,
-              heading: currentTelemetry.heading || null,
-              cameraMode: activeCam,
-              zoomLevel: zoom[0],
-              syncStatus: pendingSync ? 'pending' : (storagePath || driveFileId ? 'synced' : 'pending'),
-              syncError: pendingSync ? 'Cloud unavailable, queued for retry' : null,
-              capturedAt: new Date().toISOString(),
-            })
-          });
-          
-          toast.success(driveFileId ? "Snapshot saved to database and Google Drive" : "Snapshot saved to database", {
-            description: driveLink ? "Click to view" : undefined,
-            action: driveLink ? {
-              label: "Open",
-              onClick: () => window.open(driveLink, '_blank')
-            } : undefined
-          });
-        } catch {
-          toast.success("Snapshot saved locally");
-        }
+        reportCaptureOutcome("Snapshot", await uploadCapture({
+          filename,
+          mimeType: 'image/png',
+          base64Data,
+          fileSize: Math.ceil(base64Data.length * 0.75),
+          details: {
+            // Only a real thermal camera produces thermal media; "thermal mode" on an
+            // RGB feed is a colour filter and must not be stored as thermal data.
+            type: activeCam === 'thermal' ? 'thermal_photo' : 'photo',
+            ...captureContext(),
+          },
+        }));
       }
     } catch (error) {
       toast.error("Failed to capture snapshot");
@@ -1512,9 +1571,8 @@ export function VideoFeed() {
           
           mediaRecorder.onstop = async () => {
             const blob = new Blob(chunks, { type: 'video/webm' });
-            const timestamp = Date.now();
-            const filename = `recording_${timestamp}.webm`;
-            const duration = recordingDuration;
+            const filename = `recording_${Date.now()}.webm`;
+            const duration = Math.round((Date.now() - recordingStartedAtRef.current) / 1000);
             
             // Download locally
             const url = URL.createObjectURL(blob);
@@ -1524,94 +1582,29 @@ export function VideoFeed() {
             link.click();
             URL.revokeObjectURL(url);
             
-            // Get current telemetry for location tagging
-            const currentTelemetry = (window as any).__currentTelemetry || {};
-            
-            // Upload to Google Drive and save to database
             setIsUploading(true);
             try {
-              const reader = new FileReader();
-              reader.onload = async () => {
-                const base64Data = (reader.result as string).split(',')[1];
-                let driveFileId: string | undefined;
-                let driveLink: string | undefined;
-                let storagePath: string | undefined;
-                let pendingSync = false;
-                
-                try {
-                  const response = await fetch('/api/drive/upload', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      fileName: filename,
-                      mimeType: 'video/webm',
-                      data: base64Data
-                    })
-                  });
-                  
-                  if (response.ok) {
-                    const result = await response.json();
-                    driveFileId = result.fileId;
-                    driveLink = result.webViewLink;
-                    storagePath = result.storagePath || result.localPath || result.webViewLink;
-                    pendingSync = Boolean(result.pending);
-                  }
-                } catch {
-                  // Drive upload failed, continue with database save
-                  pendingSync = true;
-                }
-                
-                // Save metadata to database
-                try {
-                  await fetch('/api/media', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      type: thermalMode ? 'thermal_video' : 'video',
-                      filename,
-                      mimeType: 'video/webm',
-                      fileSize: blob.size,
-                      duration,
-                      storagePath: storagePath || null,
-                      driveFileId,
-                      driveLink,
-                      latitude: currentTelemetry.latitude || null,
-                      longitude: currentTelemetry.longitude || null,
-                      altitude: currentTelemetry.altitude || null,
-                      heading: currentTelemetry.heading || null,
-                      cameraMode: activeCam,
-                      zoomLevel: zoom[0],
-                      syncStatus: pendingSync ? 'pending' : (storagePath || driveFileId ? 'synced' : 'pending'),
-                      syncError: pendingSync ? 'Cloud unavailable, queued for retry' : null,
-                      capturedAt: new Date().toISOString(),
-                    })
-                  });
-                  
-                  toast.success(driveFileId ? "Recording saved to database and Google Drive" : "Recording saved to database", {
-                    description: driveLink ? "Click to view" : undefined,
-                    action: driveLink ? {
-                      label: "Open",
-                      onClick: () => window.open(driveLink, '_blank')
-                    } : undefined
-                  });
-                } catch {
-                  toast.success("Recording saved locally");
-                } finally {
-                  setIsUploading(false);
-                }
-              };
-              reader.onerror = () => {
-                toast.success("Recording saved locally");
-                setIsUploading(false);
-              };
-              reader.readAsDataURL(blob);
+              const dataUrl = await readAsDataUrl(blob);
+              reportCaptureOutcome("Recording", await uploadCapture({
+                filename,
+                mimeType: 'video/webm',
+                base64Data: dataUrl.split(',')[1] ?? '',
+                fileSize: blob.size,
+                details: {
+                  type: 'video', // webcam recording: always RGB, never thermal data
+                  duration,
+                  ...captureContext(),
+                },
+              }));
             } catch {
-              toast.success("Recording saved locally");
+              toast.warning("Recording saved to this computer only: it could not be read for upload");
+            } finally {
               setIsUploading(false);
             }
           };
           
           mediaRecorderRef.current = mediaRecorder;
+          recordingStartedAtRef.current = Date.now();
           mediaRecorder.start(1000); // Collect data every second
           setIsRecording(true);
           toast.success("Recording started");
@@ -1629,6 +1622,21 @@ export function VideoFeed() {
     const secs = seconds % 60;
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
+
+  // LIVE only for a picture that is really coming in. The camera modes show the
+  // "awaiting feed" placeholder or a stock demo image (with fixed detections),
+  // and RTSP is not decoded in the browser, so none of those is live.
+  const feedStatus: FeedStatus = activeCam === 'webcam' && webcamStream ? "live" : isDemoFeed ? "demo" : "none";
+  const cameraName =
+    activeCam === 'webcam' ? 'LAPTOP CAM (Browser capture)' :
+    activeCam === 'gimbal' ? (thermalMode ? 'THERMAL' : cameraConfig.model) :
+    activeCam === 'thermal' ? `THERMAL ${cameraConfig.thermalResolution}` :
+    activeCam === 'stream' ? 'RTSP STREAM' : 'FPV';
+  const feedCaption =
+    activeCam === 'webcam' ? cameraName :
+    isDemoFeed ? `${cameraName} (Demo image — not a live feed)` :
+    activeCam === 'stream' ? `${cameraName} (not decoded in the browser)` :
+    `${cameraName} (no video feed)`;
 
   if (!visible) {
     return (
@@ -1661,12 +1669,26 @@ export function VideoFeed() {
     >
       
       {/* Header */}
-      <div className="absolute top-0 left-0 right-0 h-8 bg-black/60 backdrop-blur flex items-center justify-between px-2 z-10">
-        <div className="text-xs font-mono text-primary flex items-center gap-2">
+      <div className="absolute top-0 left-0 right-0 h-8 bg-black/60 backdrop-blur flex items-center justify-between gap-2 px-2 z-10">
+        {/* The caption gives way, not the buttons: in the small feed a long caption
+            pushed "Hide" past the clipped edge, focusable but out of sight (WCAG 2.4.11). */}
+        <div className="text-xs font-mono text-primary flex items-center gap-2 min-w-0 overflow-hidden whitespace-nowrap">
           {/* Drag handle */}
           {!isMain && (
             <button
               onMouseDown={handlePanelDragStart}
+              onKeyDown={(e) => {
+                const move = arrowKeyMove(e);
+                if (!move) return;
+                e.preventDefault();
+                setPosition((prev: { x: number; y: number }) => move === "reset"
+                  ? defaultCameraPosition()
+                  : {
+                      x: Math.max(0, Math.min(window.innerWidth - 320, prev.x + move.dx)),
+                      y: Math.max(0, Math.min(window.innerHeight - 250, prev.y + move.dy)),
+                    });
+              }}
+              aria-label="Move camera panel (arrow keys, Shift for bigger steps, Home to reset)"
               className="cursor-move p-0.5 hover:text-white text-muted-foreground"
               title="Drag to move"
               data-testid="button-drag-camera"
@@ -1674,21 +1696,18 @@ export function VideoFeed() {
               <Move className="h-3 w-3" />
             </button>
           )}
-          <span className={cn("w-2 h-2 rounded-full", isRecording ? "bg-red-500 animate-pulse" : "bg-red-500")} />
+          <span
+            className={cn("w-2 h-2 rounded-full", feedStatus === "live" ? "bg-red-500" : feedStatus === "demo" ? "bg-amber-500" : "bg-gray-500", isRecording && "animate-pulse")}
+            aria-hidden="true"
+          />
           {isRecording ? (
             <span className="text-red-500">REC {formatDuration(recordingDuration)}</span>
           ) : (
-            <span>LIVE</span>
-          ) }: {
-            activeCam === 'webcam' ? 'LAPTOP CAM (Browser capture)' : (
-              (activeCam === 'gimbal' ? (thermalMode ? 'THERMAL' : cameraConfig.model) : 
-              activeCam === 'thermal' ? `THERMAL ${cameraConfig.thermalResolution}` : 
-              activeCam === 'stream' ? 'RTSP STREAM' : 'FPV') + (showPlaceholder && activeCam !== 'stream' ? ' (Demo — not live drone feed)' : ' (Drone camera)')
-            )
-          }
+            <span data-testid="text-feed-status">{FEED_STATUS_TEXT[feedStatus]}</span>
+          ) }: {feedCaption}
           {zoom[0] > 1 && <span className="text-amber-500">{zoom[0].toFixed(1)}x</span>}
         </div>
-        <div className="flex gap-1">
+        <div className="flex gap-1 shrink-0">
           <button 
             onClick={() => {
               const cams: typeof activeCam[] = ['gimbal', 'thermal', 'fpv', 'webcam'];
@@ -1756,7 +1775,7 @@ export function VideoFeed() {
                 </div>
                 <div className="space-y-2">
                   <Label>RTSP Stream URL (Optional)</Label>
-                  <Input 
+                  <Input aria-label="RTSP Stream URL (Optional)" 
                     placeholder="rtsp://192.168.1.100:8554/stream"
                     value={streamUrl}
                     onChange={(e) => setStreamUrl(e.target.value)}
@@ -1793,12 +1812,12 @@ export function VideoFeed() {
               </div>
             </DialogContent>
           </Dialog>
-          <button onClick={() => setIsMain(!isMain)} className="p-1 hover:text-white text-muted-foreground" data-testid="button-toggle-size">
+          <button aria-label={isMain ? "Shrink camera feed" : "Enlarge camera feed"} onClick={() => setIsMain(!isMain)} className="p-1 hover:text-white text-muted-foreground" data-testid="button-toggle-size">
             {isMain ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
           </button>
           <button
             onClick={() => setVisible(false)}
-            className="px-2 py-1 hover:bg-destructive/80 hover:text-destructive-foreground bg-destructive/40 text-destructive-foreground rounded flex items-center gap-1"
+            className="px-2 py-1 hover:bg-destructive/80 bg-destructive/40 text-white rounded flex items-center gap-1"
             data-testid="button-hide-feed"
             title="Hide camera feed"
           >
@@ -1810,11 +1829,15 @@ export function VideoFeed() {
 
       {/* Content */}
       <div 
-        className={cn("relative w-full h-full bg-slate-900 overflow-hidden", zoom[0] > 1 && "cursor-grab", isDragging && "cursor-grabbing")}
+        className={cn("relative w-full h-full bg-slate-900 overflow-hidden focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary", zoom[0] > 1 && "cursor-grab", isDragging && "cursor-grabbing")}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
+        tabIndex={zoom[0] > 1 ? 0 : -1}
+        role="group"
+        aria-label={zoom[0] > 1 ? `Camera image, zoomed ${zoom[0].toFixed(1)}x. Arrow keys pan (Shift for bigger steps), Home recentres.` : "Camera image"}
+        onKeyDown={handleImageKeyDown}
       >
         <div
           style={{
@@ -1828,7 +1851,7 @@ export function VideoFeed() {
             webcamStream ? (
               <div className="relative w-full h-full">
                 <video 
-                  ref={videoRef}
+                  ref={attachWebcamVideo}
                   autoPlay 
                   playsInline 
                   muted
@@ -1896,11 +1919,11 @@ export function VideoFeed() {
                 </div>
                 {/* Detection status */}
                 <div className="absolute top-10 left-2 flex gap-1">
-                  <Badge className={isDetecting ? "bg-emerald-500 text-[8px]" : "bg-gray-500 text-[8px]"}>
+                  <Badge className={isDetecting ? "bg-emerald-700 text-white text-[8px]" : "bg-gray-700 text-white text-[8px]"}>
                     {isDetecting ? "DETECT ON" : "DETECT OFF"}
                   </Badge>
                   {detectedObjects.length > 0 && (
-                    <Badge className="bg-amber-500 text-[8px]">{detectedObjects.length} OBJ</Badge>
+                    <Badge className="bg-amber-700 text-white text-[8px]">{detectedObjects.length} OBJ</Badge>
                   )}
                 </div>
               </div>
@@ -1987,7 +2010,7 @@ export function VideoFeed() {
                 draggable={false}
               />
               <div className="absolute top-2 right-2">
-                <Badge variant="secondary" className="bg-amber-600/90 text-[10px]">Demo</Badge>
+                <Badge variant="secondary" className="bg-amber-600/90 text-[10px]">{thermalMode ? 'Demo · thermal-style colour filter' : 'Demo'}</Badge>
               </div>
             </div>
           )}
@@ -2007,7 +2030,7 @@ export function VideoFeed() {
             {/* Object Detection Boxes - demo mode (clickable for target locking) */}
             {activeCam !== 'fpv' && activeCam !== 'webcam' && activeCam !== 'stream' && !thermalMode && !showPlaceholder && (
               <>
-                <div 
+                <div role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace} 
                   className={cn("absolute top-[28%] left-[22%] w-24 h-24 border-2 rounded-sm cursor-pointer pointer-events-auto transition-all", lockedObjectIdRef.current === 'demo-vehicle' ? "border-4 border-red-500 animate-pulse" : "border-amber-500")}
                   onClick={() => lockOnObject('demo-vehicle')}
                   title={lockedObjectIdRef.current === 'demo-vehicle' ? "Click to unlock" : "Click to lock onto this object"}
@@ -2024,7 +2047,7 @@ export function VideoFeed() {
                     </div>
                   )}
                 </div>
-                <div 
+                <div role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace} 
                   className={cn("absolute top-[45%] right-[30%] w-14 h-20 border-2 rounded-sm cursor-pointer pointer-events-auto transition-all", lockedObjectIdRef.current === 'demo-person' ? "border-4 border-red-500 animate-pulse" : "border-emerald-500")}
                   onClick={() => lockOnObject('demo-person')}
                   title={lockedObjectIdRef.current === 'demo-person' ? "Click to unlock" : "Click to lock onto this object"}
@@ -2044,9 +2067,10 @@ export function VideoFeed() {
               </>
             )}
              
-            {/* Thermal Heat Signature */}
-            {thermalMode && (
-              <div 
+            {/* Thermal Heat Signature: a DEMO overlay. Only drawn over the demo
+                image, never over a real camera feed (it is not thermal data). */}
+            {thermalMode && isDemoFeed && (
+              <div role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace} 
                 className={cn("absolute top-1/4 right-1/4 w-16 h-20 border-2 rounded-sm cursor-pointer pointer-events-auto transition-all", lockedObjectIdRef.current === 'demo-thermal' ? "border-4 border-red-500 animate-pulse" : "border-amber-500 animate-pulse")}
                 onClick={() => lockOnObject('demo-thermal')}
                 title={lockedObjectIdRef.current === 'demo-thermal' ? "Click to unlock" : "Click to lock onto this object"}
@@ -2067,10 +2091,10 @@ export function VideoFeed() {
             
             {/* Telemetry HUD - Bottom Left */}
             {activeCam !== 'webcam' && activeCam !== 'stream' && (
-              <div className="absolute bottom-8 left-2 text-[9px] font-mono text-white/80 space-y-0.5">
-                <div>ALT: 42.3m AGL</div>
-                <div>SPD: 8.2 m/s</div>
-                <div>HDG: 247°</div>
+              <div className="absolute bottom-8 left-2 text-[9px] font-mono text-white/80 space-y-0.5" data-testid="hud-telemetry">
+                <div>ALT: {hud.alt}</div>
+                <div>SPD: {hud.spd}</div>
+                <div>HDG: {hud.hdg}</div>
               </div>
             )}
             
@@ -2098,7 +2122,7 @@ export function VideoFeed() {
         {/* Gimbal D-Pad Controls - Left Side */}
         <div className={cn(
           "absolute left-2 top-1/2 -translate-y-1/2 flex flex-col items-center gap-0.5 transition-opacity z-20",
-          showControls || isMain ? "opacity-100" : "opacity-0"
+          showControls || isMain ? "opacity-100" : "opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto"
         )}>
           <div className="text-[8px] text-white/60 font-mono mb-1 uppercase tracking-wider">Gimbal</div>
           <Button
@@ -2158,7 +2182,7 @@ export function VideoFeed() {
             size="icon"
             className={cn("h-7 w-7 border border-white/20 mt-1", gimbalAutoFollow ? "bg-primary/80 hover:bg-primary text-white" : "bg-black/60 hover:bg-black/80")}
             onClick={toggleAutoFollow}
-            title={gimbalAutoFollow ? "Disable Auto-Follow" : "Enable Auto-Follow (tracks locked target)"}
+            title={gimbalAutoFollow ? "Disable gimbal Auto-Follow" : "Enable gimbal Auto-Follow (points the gimbal at the locked target; the vehicle does not move)"}
             data-testid="button-gimbal-autofollow"
           >
             <Target className="h-3 w-3" />
@@ -2166,14 +2190,19 @@ export function VideoFeed() {
           <div className="text-[7px] text-white/50 font-mono mt-0.5">
             P:{gimbalPitch}° Y:{gimbalYaw}°
           </div>
+          {followSession && (
+            <div className="text-[8px] text-white/80 font-mono mt-0.5 max-w-[7rem] text-right" role="status" data-testid="text-ai-follow-status">
+              AI follow: {followStateLabel(followSession.state, followSession.reason).text}
+            </div>
+          )}
         </div>
 
         {/* Zoom Controls - Right Side */}
         <div className={cn(
           "absolute right-2 top-1/2 -translate-y-1/2 flex flex-col gap-1 transition-opacity z-20",
-          showControls || isMain ? "opacity-100" : "opacity-0"
+          showControls || isMain ? "opacity-100" : "opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto"
         )}>
-          <Button 
+          <Button aria-label="Zoom in" 
             variant="secondary" 
             size="icon" 
             className="h-8 w-8 bg-black/60 hover:bg-black/80 border border-white/20"
@@ -2189,7 +2218,7 @@ export function VideoFeed() {
               />
             </div>
           </div>
-          <Button 
+          <Button aria-label="Zoom out" 
             variant="secondary" 
             size="icon" 
             className="h-8 w-8 bg-black/60 hover:bg-black/80 border border-white/20"
@@ -2197,7 +2226,7 @@ export function VideoFeed() {
           >
             <ZoomOut className="h-4 w-4" />
           </Button>
-          <Button 
+          <Button aria-label="Reset view" 
             variant="secondary" 
             size="icon" 
             className="h-8 w-8 bg-black/60 hover:bg-black/80 border border-white/20 mt-2"

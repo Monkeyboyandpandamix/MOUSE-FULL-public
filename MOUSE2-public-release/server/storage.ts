@@ -1,6 +1,6 @@
 import { google } from 'googleapis';
-import * as fs from 'fs';
-import { readFile, writeFile, mkdir } from 'fs/promises';
+import { readFile, writeFile, mkdir, rename, unlink } from 'fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'path';
 import {
   type Settings,
@@ -21,6 +21,7 @@ import {
   type InsertCameraSettings,
   type Drone,
   type InsertDrone,
+  type OpsBattery,
   type MediaAsset,
   type InsertMediaAsset,
   type OfflineBacklog,
@@ -28,9 +29,10 @@ import {
   type UserMessage,
   type InsertUserMessage,
 } from "@shared/schema";
+import { OPS_STORES, applyOpsUpdate, newOpsRecord, sortOpsRecords, type OpsInsertTypes, type OpsKind, type OpsRecordTypes } from "./storage/opsRecords";
 
 // Data directory for local JSON storage
-const DATA_DIR = process.env.DATA_DIR || './data';
+const DATA_DIR = resolveDataDir();
 
 // Ensure data directory exists
 async function ensureDataDir() {
@@ -46,28 +48,58 @@ function generateId(): string {
 async function readJsonFile<T>(filename: string, defaultValue: T[] = []): Promise<T[]> {
   await ensureDataDir();
   const filepath = path.join(DATA_DIR, filename);
+  let data: string;
   try {
-    const data = await readFile(filepath, 'utf-8');
-    return JSON.parse(data);
+    data = await readFile(filepath, 'utf-8');
   } catch (error) {
     if ((error as any)?.code === 'ENOENT') {
       return defaultValue;
     }
     console.error(`Error reading ${filename}:`, error);
+    throw error;
   }
-  return defaultValue;
+  try {
+    return JSON.parse(data);
+  } catch {
+    // Never treat an unreadable file as empty: the next write would replace
+    // everything in it with the one record being added.
+    throw new Error(`${filename} is not valid JSON; refusing to read or overwrite it`);
+  }
 }
 
 // Write JSON file safely. Surfaces errors to callers instead of silently swallowing.
 async function writeJsonFile<T>(filename: string, data: T[]): Promise<void> {
   await ensureDataDir();
   const filepath = path.join(DATA_DIR, filename);
+  // Write to a temporary file and rename it into place, so a concurrent read
+  // sees the old or the new file, never a half-written one.
+  const tmp = `${filepath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    await writeFile(filepath, JSON.stringify(data, null, 2));
+    await writeFile(tmp, JSON.stringify(data, null, 2));
+    await rename(tmp, filepath);
   } catch (error) {
+    await unlink(tmp).catch(() => {});
     console.error(`Error writing ${filename}:`, error);
     throw error;
   }
+}
+
+// Every FileStorage method that changes a file reads the whole file, edits it
+// and writes it back. Two of them running at once (two requests, or a request
+// and a timer) could each write their own copy, and one change was lost. They
+// now run one at a time. Re-entrant, so a method may call another.
+// Across processes on one DATA_DIR, each mutation also holds the advisory
+// lock file in DATA_DIR/.locks (see storage/dataDirLock.ts), and reads the
+// file only after taking it, so it never edits another process's stale copy.
+// The in-process queue stays in front, so one process takes the lock file once
+// per mutation and never competes with itself for it.
+const fileMutationContext = new AsyncLocalStorage<boolean>();
+let fileMutationTail: Promise<unknown> = Promise.resolve();
+export function runFileMutation<T>(fn: () => Promise<T>): Promise<T> {
+  if (fileMutationContext.getStore()) return fn();
+  const run = fileMutationTail.then(() => fileMutationContext.run(true, () => withStorageLock(DATA_DIR, fn)));
+  fileMutationTail = run.catch(() => undefined);
+  return run;
 }
 
 // Google Sheets Integration (connection:conn_google-sheet_01KCZ7P27Z37NA3NNY4MFZPABN)
@@ -169,6 +201,8 @@ async function getGoogleDriveClient() {
 export type { IStorage } from "./storage/types.js";
 import type { IStorage } from "./storage/types.js";
 import { DbStorage } from "./storage/dbStorage.js";
+import { resolveDataDir } from "./dataDir";
+import { withStorageLock } from "./storage/dataDirLock.js";
 
 export class FileStorage implements IStorage {
   private syncPending = false;
@@ -580,6 +614,49 @@ export class FileStorage implements IStorage {
     this.markSyncPending();
   }
 
+  // Operations records (customers, aircraft, pilots, batteries, maintenance)
+  async listOpsRecords<K extends OpsKind>(kind: K): Promise<OpsRecordTypes[K][]> {
+    return sortOpsRecords(kind, await readJsonFile<OpsRecordTypes[K]>(OPS_STORES[kind].file));
+  }
+
+  async createOpsRecord<K extends OpsKind>(kind: K, data: OpsInsertTypes[K]): Promise<OpsRecordTypes[K]> {
+    const { file } = OPS_STORES[kind];
+    const records = await readJsonFile<OpsRecordTypes[K]>(file);
+    const created = newOpsRecord<K>(generateId(), data);
+    records.push(created);
+    await writeJsonFile(file, records);
+    this.markSyncPending();
+    return created;
+  }
+
+  async updateOpsRecord<K extends OpsKind>(kind: K, id: string, changes: Partial<OpsInsertTypes[K]>): Promise<OpsRecordTypes[K] | undefined> {
+    const { file } = OPS_STORES[kind];
+    const records = await readJsonFile<OpsRecordTypes[K]>(file);
+    const index = records.findIndex((record) => record.id === id);
+    if (index < 0) return undefined;
+    records[index] = applyOpsUpdate(kind, records[index], changes);
+    await writeJsonFile(file, records);
+    this.markSyncPending();
+    return records[index];
+  }
+
+  async deleteOpsRecord(kind: OpsKind, id: string): Promise<void> {
+    const { file } = OPS_STORES[kind];
+    const records = await readJsonFile<{ id: string }>(file);
+    await writeJsonFile(file, records.filter((record) => record.id !== id));
+    if (kind === "aircraft") {
+      const batteries = await readJsonFile<OpsBattery>(OPS_STORES.batteries.file);
+      if (batteries.some((battery) => battery.aircraftId === id)) {
+        const now = new Date().toISOString();
+        await writeJsonFile(
+          OPS_STORES.batteries.file,
+          batteries.map((battery) => (battery.aircraftId === id ? { ...battery, aircraftId: null, updatedAt: now } : battery)),
+        );
+      }
+    }
+    this.markSyncPending();
+  }
+
   // Media Assets
   async getMediaAsset(id: string): Promise<MediaAsset | undefined> {
     const assets = await readJsonFile<MediaAsset>('media_assets.json');
@@ -812,8 +889,9 @@ export class FileStorage implements IStorage {
   }
 
   async syncMessagesToSheets(msgs: UserMessage[]): Promise<void> {
-    // Save messages locally first
-    await writeJsonFile('messages.json', msgs);
+    // Export only. This used to write `msgs` over messages.json first; the
+    // routes call it in the background with a list read a moment earlier, so
+    // any message created or edited in between was lost.
     
     try {
       const sheetsClient = await getGoogleSheetsClient();
@@ -905,7 +983,18 @@ export class FileStorage implements IStorage {
 
       // Backup all JSON files to Google Drive
       if (driveClient) {
-        const files = ['missions.json', 'drones.json', 'waypoints.json', 'settings.json', 'camera_settings.json'];
+        const files = [
+          'missions.json',
+          'drones.json',
+          'waypoints.json',
+          'settings.json',
+          'camera_settings.json',
+          'ops_customers.json',
+          'ops_aircraft.json',
+          'ops_pilots.json',
+          'ops_batteries.json',
+          'ops_maintenance.json',
+        ];
         for (const file of files) {
           const filepath = path.join(DATA_DIR, file);
           try {
@@ -957,12 +1046,61 @@ export class FileStorage implements IStorage {
   }
 }
 
+
+// Serialize every FileStorage method that writes a file (see runFileMutation).
+const FILE_MUTATIONS = [
+  "upsertSetting",
+  "createMission",
+  "updateMission",
+  "deleteMission",
+  "createWaypoint",
+  "updateWaypoint",
+  "deleteWaypoint",
+  "deleteWaypointsByMission",
+  "createFlightLog",
+  "deleteFlightLog",
+  "createFlightSession",
+  "updateFlightSession",
+  "endFlightSession",
+  "deleteFlightSession",
+  "createSensorData",
+  "createMotorTelemetry",
+  "getCameraSettings",
+  "updateCameraSettings",
+  "createDrone",
+  "updateDrone",
+  "updateDroneLocation",
+  "deleteDrone",
+  "createMediaAsset",
+  "updateMediaAsset",
+  "deleteMediaAsset",
+  "createBacklogItem",
+  "updateBacklogItem",
+  "markBacklogSynced",
+  "deleteBacklogItem",
+  "clearSyncedBacklog",
+  "createMessage",
+  "updateMessage",
+  "deleteMessage",
+  "createOpsRecord",
+  "updateOpsRecord",
+  "deleteOpsRecord",
+] as const;
+for (const name of FILE_MUTATIONS) {
+  const original = (FileStorage.prototype as any)[name] as (...args: unknown[]) => Promise<unknown>;
+  (FileStorage.prototype as any)[name] = function (this: FileStorage, ...args: unknown[]) {
+    return runFileMutation(() => original.apply(this, args));
+  };
+}
+
 export const storage =
   process.env.USE_DB === "1" || process.env.USE_DB === "true"
     ? new DbStorage()
     : new FileStorage();
 
 // Periodic sync to Google (every 5 minutes)
+// unref(): the HTTP server keeps the process alive; this timer alone must not
+// (it previously kept test runners and CLI tools from exiting).
 setInterval(() => {
   storage.syncToGoogle().catch(console.error);
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();

@@ -2,6 +2,16 @@
  * Typed API client for key endpoints. Use for consistent request/response handling.
  * Falls back to fetch for endpoints not yet typed.
  */
+import type {
+  AiAssistantStatus,
+  AiOperationsInsight,
+  OpsAircraft,
+  OpsPilot,
+  OpsBattery,
+  OpsCustomer,
+  OpsMaintenanceRecord,
+  OperationsSummary,
+} from "@shared/schema";
 
 async function getSessionToken(): Promise<string | null> {
   if (typeof window === "undefined") return null;
@@ -34,9 +44,10 @@ export async function apiFetch<T = unknown>(
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(
-      (err as { error?: string })?.error || `${res.status}: ${res.statusText}`
-    );
+    // Some routes put the reason on the record they return (e.g. a failed
+    // mission run's `run.error`) rather than in a top-level `error`.
+    const e = err as { error?: string; run?: { error?: string | null } };
+    throw new Error(e?.error || e?.run?.error || `${res.status}: ${res.statusText}`);
   }
   return res.json() as Promise<T>;
 }
@@ -58,18 +69,42 @@ export const missionsApi = {
     }),
   delete: (id: string) =>
     apiFetch<{ success: boolean }>(`/api/missions/${id}`, { method: "DELETE" }),
-  execute: (id: string, options?: { connectionString?: string; armBeforeStart?: boolean; routePolicy?: unknown }) =>
-    apiFetch<{ success: boolean; run?: { id: string; status?: string; error?: string } }>(`/api/missions/${id}/execute`, {
+  execute: (id: string, options?: { connectionString?: string; droneId?: string; armBeforeStart?: boolean; routePolicy?: unknown }) =>
+    apiFetch<{ success: boolean; pending?: boolean; run?: MissionRun }>(`/api/missions/${id}/execute`, {
       method: "POST",
       body: JSON.stringify(options ?? {}),
     }),
   stopRun: (runId: string) =>
-    apiFetch<{ success: boolean; run?: unknown }>(`/api/missions/runs/${runId}/stop`, {
+    apiFetch<{ success: boolean; run?: MissionRun }>(`/api/missions/runs/${runId}/stop`, {
       method: "POST",
     }),
   getRun: (runId: string) =>
-    apiFetch<{ success: boolean; run?: { id: string; status?: string; error?: string } }>(`/api/missions/runs/${runId}`),
+    apiFetch<{ success: boolean; run?: MissionRun }>(`/api/missions/runs/${runId}`),
+  /** Mission runs, newest first. `active` keeps only runs still in progress. */
+  listRuns: (filter: { active?: boolean; missionId?: string; droneId?: string; connectionString?: string; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (filter.active) q.set("active", "1");
+    if (filter.missionId) q.set("missionId", filter.missionId);
+    if (filter.droneId) q.set("droneId", filter.droneId);
+    if (filter.connectionString) q.set("connectionString", filter.connectionString);
+    if (filter.limit) q.set("limit", String(filter.limit));
+    const qs = q.toString();
+    return apiFetch<{ success: boolean; runs: MissionRun[] }>(`/api/missions/runs${qs ? `?${qs}` : ""}`);
+  },
 };
+
+/** A mission run as the server reports it (server/routes/shared.ts MissionRunRecord). */
+export interface MissionRun {
+  id: string;
+  missionId?: string;
+  status?: "queued" | "uploading" | "arming" | "starting" | "running" | "completed" | "stopped" | "failed" | string;
+  error?: string | null;
+  connectionString?: string;
+  droneId?: string | null;
+  waypointCount?: number | null;
+  currentWaypointIndex?: number | null;
+  progressUpdatedAt?: string | null;
+}
 
 // Waypoints (GET /api/missions/:id/waypoints returns array directly)
 export const waypointsApi = {
@@ -119,6 +154,44 @@ export const dronesApi = {
     }),
   delete: (id: string) =>
     apiFetch<{ success: boolean }>(`/api/drones/${id}`, { method: "DELETE" }),
+};
+
+/** Operations records: one CRUD client per kind, matching server/routes/operations.ts. */
+type OpsInput<T> = Omit<T, "id" | "createdAt" | "updatedAt">;
+function opsRecordsApi<T extends { id: string }>(path: string) {
+  const base = `/api/ops/${path}`;
+  return {
+    list: () => apiFetch<T[]>(base),
+    create: (data: OpsInput<T>) => apiFetch<T>(base, { method: "POST", body: JSON.stringify(data) }),
+    update: (id: string, data: Partial<OpsInput<T>>) =>
+      apiFetch<T>(`${base}/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(data) }),
+    remove: (id: string) => apiFetch<{ success: boolean }>(`${base}/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  };
+}
+
+export const operationsApi = {
+  getSummary: () => apiFetch<OperationsSummary>("/api/ops/summary"),
+  customers: opsRecordsApi<OpsCustomer>("customers"),
+  aircraft: opsRecordsApi<OpsAircraft>("aircraft"),
+  pilots: opsRecordsApi<OpsPilot>("pilots"),
+  batteries: opsRecordsApi<OpsBattery>("batteries"),
+  maintenance: opsRecordsApi<OpsMaintenanceRecord>("maintenance"),
+};
+
+export const aiApi = {
+  getStatus: () => apiFetch<AiAssistantStatus>("/api/ai/status"),
+  generateOperationsBrief: () => apiFetch<AiOperationsInsight & { context?: Record<string, unknown> }>("/api/ai/operations-brief", {
+    method: "POST",
+  }),
+};
+
+export const settingsApi = {
+  listByCategory: (category: string) => apiFetch<Array<{ id: string; key: string; value: unknown; category: string; updatedAt: string }>>(`/api/settings/${encodeURIComponent(category)}`),
+  upsert: (data: { key: string; value: unknown; category: string }) =>
+    apiFetch<{ id: string; key: string; value: unknown; category: string; updatedAt: string }>("/api/settings", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 };
 
 // Commands

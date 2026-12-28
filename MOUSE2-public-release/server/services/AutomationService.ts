@@ -6,6 +6,20 @@ const DEFAULT_RECIPE_NAMES = [
   "GPS Denied Navigation",
 ] as const;
 
+/**
+ * The default GPS-loss recipe. The recipe runner (server/routes/automation.ts
+ * resolveAutomationCommand) maps ekfSourceSet(N) to MAV_CMD_SET_EKF_SOURCE_SET.
+ * The previous recipe switched to LOITER (refused without a position estimate)
+ * and called an 'enable_visual_nav' command that never existed.
+ */
+export const GPS_DENIED_RECIPE_CODE = [
+  "// GPS lost: use the flight controller's non-GPS EKF source set.",
+  "// Source set 2 must be optical flow or VIO (GPS-Denied Navigation setup).",
+  "await drone.ekfSourceSet(2);",
+  "return { ok: true, action: 'ekf_source_set', set: 2 };",
+].join("\n");
+const LEGACY_GPS_DENIED_MARKER = "enable_visual_nav";
+
 export interface AutomationRunRecord {
   id: string;
   scriptId: string;
@@ -52,10 +66,13 @@ export class AutomationService {
     return getDb();
   }
 
-  createRun(record: Omit<AutomationRunRecord, "id" | "createdAt" | "updatedAt">): AutomationRunRecord {
-    const id = generateId();
+  // Keeps the caller's id when it has one: setAutomationRun() creates the row
+  // with the route's run id and later updates it by that id. A fresh id here
+  // made every status change a new row and left the first one "queued".
+  createRun(record: Omit<AutomationRunRecord, "id" | "createdAt" | "updatedAt"> & { id?: string }): AutomationRunRecord {
+    const id = record.id || generateId();
     const now = new Date().toISOString();
-    const r: AutomationRunRecord = { id, ...record, createdAt: now, updatedAt: now };
+    const r: AutomationRunRecord = { ...record, id, createdAt: now, updatedAt: now };
     this.db
       .prepare(
         `INSERT INTO automation_runs (id, recipeId, scriptId, scriptName, trigger, reason, status, error, result, commandId, requestedBy, startedAt, createdAt, updatedAt)
@@ -114,6 +131,14 @@ export class AutomationService {
     const rows = userId
       ? (this.db.prepare("SELECT * FROM automation_recipes WHERE userId = ? ORDER BY createdAt DESC").all(userId) as any[])
       : (this.db.prepare("SELECT * FROM automation_recipes ORDER BY createdAt DESC").all() as any[]);
+    if (rows.some((r) => String(r.code || "").includes(LEGACY_GPS_DENIED_MARKER))) {
+      // The old default GPS-loss recipe could not run as written; replace it
+      // (disabled, so nobody gets a new automatic action without opting in).
+      this.db
+        .prepare("UPDATE automation_recipes SET code = ?, enabled = 0, updatedAt = ? WHERE code LIKE ?")
+        .run(GPS_DENIED_RECIPE_CODE, new Date().toISOString(), `%${LEGACY_GPS_DENIED_MARKER}%`);
+      return this.getRecipes(userId);
+    }
     if (userId) {
       // Backfill any missing default recipes (by name). Existing users created before
       // the defaults shipped also get the three required entries on next read.
@@ -171,22 +196,11 @@ export class AutomationService {
       },
       {
         name: "GPS Denied Navigation",
-        description: "Switches to vision-aided LOITER and warns operators when GPS quality degrades.",
+        description:
+          "Switches the flight controller to its non-GPS EKF source set (2) when GPS is lost. The on-board switcher installed by GPS-Denied Navigation setup already does this without the ground link; enable this only for a vehicle without it whose source set 2 is configured for optical flow or VIO.",
         trigger: "gps_lost",
-        enabled: true,
-        code: [
-          "// Fallback navigation strategy when GPS becomes unreliable",
-          "// Inputs: telemetry.gpsFixType (0-6), telemetry.satellites, vision.visualOdometryReady",
-          "if (telemetry.gpsFixType < 3 || telemetry.satellites < 6) {",
-          "  await drone.broadcast('GPS degraded — switching to vision-aided LOITER');",
-          "  await drone.command({ type: 'set_mode', payload: { mode: 'LOITER' } });",
-          "  if (vision.visualOdometryReady) {",
-          "    await drone.command({ type: 'enable_visual_nav', payload: { source: 'optical_flow' } });",
-          "  }",
-          "  return { ok: true, action: 'gps_denied_fallback', satellites: telemetry.satellites };",
-          "}",
-          "return { ok: true, action: 'noop' };",
-        ].join("\n"),
+        enabled: false,
+        code: GPS_DENIED_RECIPE_CODE,
       },
     ];
     const now = new Date().toISOString();

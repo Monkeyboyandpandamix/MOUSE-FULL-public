@@ -105,31 +105,77 @@ export class CommandService {
     const timedOutResult: CommandExecutionResult = {
       ok: false,
       acknowledged: false,
-      error: `Command timed out after ${timeoutMs}ms`,
+      error: `Command timed out after ${timeoutMs}ms; the vehicle may still carry it out`,
     };
 
+    const execution = executor(record);
+    let timer: NodeJS.Timeout | null = null;
     const result = await Promise.race([
-      executor(record),
+      execution,
       new Promise<CommandExecutionResult>((resolve) => {
-        setTimeout(() => resolve(timedOutResult), timeoutMs);
+        timer = setTimeout(() => resolve(timedOutResult), timeoutMs);
+        timer.unref?.();
       }),
-    ]);
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
 
     if (result === timedOutResult) {
       record.error = timedOutResult.error;
       this.transition(record, "timed_out", timedOutResult.error);
+      // CMD-LATE: giving up waiting does not stop the bridge, which may still
+      // reach the vehicle. Record what it finally reported, so the command
+      // history and anyone waiting through settled() see the real outcome.
+      this.pending.set(
+        record.id,
+        execution.then(
+          (late) => {
+            this.applyResult(record, late, "late answer, after the timeout");
+            return record;
+          },
+          (err: any) => {
+            this.applyResult(record, { ok: false, error: err?.message || String(err) }, "late failure, after the timeout");
+            return record;
+          },
+        ).finally(() => this.pending.delete(record.id)),
+      );
       return record;
     }
 
+    this.applyResult(record, result);
+    return record;
+  }
+
+  private readonly pending = new Map<string, Promise<CommandRecord>>();
+
+  private applyResult(record: CommandRecord, result: CommandExecutionResult, note?: string) {
     if (result.ok && result.acknowledged !== false) {
       record.result = result.result ?? null;
-      this.transition(record, "acked");
-      return record;
+      if (note) record.error = undefined;
+      this.transition(record, "acked", note);
+      return;
     }
-
     record.error = String(result.error || "Command execution failed");
     record.result = result.result ?? null;
-    this.transition(record, "failed", record.error);
-    return record;
+    this.transition(record, "failed", note ? `${note}: ${record.error}` : record.error);
+  }
+
+  /**
+   * The final outcome of a command that timed out: resolves once its bridge
+   * has answered (or failed), or after maxWaitMs with the record as it is then.
+   * For a command that already finished it resolves at once.
+   */
+  async settled(commandId: string, maxWaitMs = 90_000): Promise<CommandRecord | null> {
+    const record = this.commands.get(commandId) || null;
+    const pending = this.pending.get(commandId);
+    if (!pending) return record;
+    let timer: NodeJS.Timeout | null = null;
+    const giveUp = new Promise<CommandRecord | null>((resolve) => {
+      timer = setTimeout(() => resolve(record), Math.max(0, maxWaitMs));
+      timer.unref?.();
+    });
+    return Promise.race([pending, giveUp]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   }
 }

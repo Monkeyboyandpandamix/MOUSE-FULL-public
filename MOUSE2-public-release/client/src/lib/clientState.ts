@@ -75,14 +75,21 @@ export function readStoredSelectedDrone<T = unknown>(): T | null {
   }
 }
 
+// "drone-selected" is announced only when the stored selection actually
+// changes. Listeners (home.tsx, AppStateContext) answer the event by selecting
+// the drone again, which writes here; announcing every write made that an
+// endless loop ("Maximum call stack size exceeded" on the login page).
 export function writeStoredSelectedDrone(drone: unknown): void {
   if (typeof window === "undefined") return;
-  localStorage.setItem(SELECTED_DRONE_STORAGE_KEY, JSON.stringify(drone));
+  const raw = JSON.stringify(drone);
+  if (localStorage.getItem(SELECTED_DRONE_STORAGE_KEY) === raw) return;
+  localStorage.setItem(SELECTED_DRONE_STORAGE_KEY, raw);
   window.dispatchEvent(new CustomEvent("drone-selected", { detail: drone }));
 }
 
 export function clearStoredSelectedDrone(): void {
   if (typeof window === "undefined") return;
+  if (localStorage.getItem(SELECTED_DRONE_STORAGE_KEY) === null) return;
   localStorage.removeItem(SELECTED_DRONE_STORAGE_KEY);
   window.dispatchEvent(new CustomEvent("drone-selected", { detail: null }));
 }

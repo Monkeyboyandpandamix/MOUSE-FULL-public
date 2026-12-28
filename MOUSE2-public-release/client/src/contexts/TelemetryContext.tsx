@@ -3,6 +3,7 @@
  * Components use useTelemetry() instead of addEventListener to reduce duplicate listeners.
  */
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { readStoredSelectedDrone } from "@/lib/clientState";
 
 export interface TelemetryData {
   position?: { lat: number; lng: number };
@@ -22,6 +23,11 @@ export interface TelemetryData {
 
 const TelemetryContext = createContext<TelemetryData | null>(null);
 
+function droneIdOf(drone: unknown): string | null {
+  const id = (drone as { id?: unknown } | null)?.id;
+  return id == null ? null : String(id);
+}
+
 export function TelemetryProvider({ children }: { children: ReactNode }) {
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
 
@@ -37,6 +43,22 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("telemetry-update" as any, handler);
     return () => window.removeEventListener("telemetry-update" as any, handler);
+  }, []);
+
+  // A different drone was selected: drop the previous drone's last reading so
+  // its altitude, speed and position are not shown as the new drone's. Only the
+  // displayed reading is cleared; consumers that keep their own armed state
+  // (ControlDeck, GamepadController) update only on a real armed flag.
+  useEffect(() => {
+    let selectedId = droneIdOf(readStoredSelectedDrone());
+    const onDroneSelected = (e: Event) => {
+      const nextId = droneIdOf((e as CustomEvent<unknown>).detail);
+      if (nextId === selectedId) return; // same drone re-stored with fresh fields
+      selectedId = nextId;
+      setTelemetry(null);
+    };
+    window.addEventListener("drone-selected", onDroneSelected);
+    return () => window.removeEventListener("drone-selected", onDroneSelected);
   }, []);
 
   return (

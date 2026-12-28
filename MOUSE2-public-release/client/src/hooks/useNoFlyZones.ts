@@ -1,5 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { NoFlyZone } from "@/lib/noFlyZones";
+
+const VEHICLE_POSITION_MAX_AGE_MS = 5 * 60_000;
+
+function isUsablePosition(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lng) <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+function distanceMeters(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
 
 export function useNoFlyZones() {
   const [localZones, setLocalZones] = useState<NoFlyZone[]>([]);
@@ -55,10 +75,35 @@ export function useNoFlyZones() {
     };
   }, []);
 
+  // Live restricted airspace is looked up around the vehicle (the selected
+  // drone's reported position), else around this browser's own location. With
+  // neither known there is no live lookup: a made-up centre would show the
+  // airspace of somewhere else as if it applied here.
+  const vehicleRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+  const lastCentreRef = useRef<{ lat: number; lng: number } | null>(null);
+  const updateRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    const onTelemetry = (e: Event) => {
+      const d = (e as CustomEvent<any>).detail || {};
+      const lat = Number(d?.position?.lat ?? d?.latitude);
+      const lng = Number(d?.position?.lng ?? d?.longitude);
+      if (!isUsablePosition(lat, lng)) return;
+      vehicleRef.current = { lat, lng, ts: Date.now() };
+      const last = lastCentreRef.current;
+      const radiusMeters = displayRangeMiles * 1609.344;
+      // First vehicle fix, or the vehicle has moved a quarter of the range away.
+      if (!last || distanceMeters(last, { lat, lng }) > radiusMeters / 4) updateRef.current();
+    };
+    window.addEventListener("telemetry-update", onTelemetry);
+    return () => window.removeEventListener("telemetry-update", onTelemetry);
+  }, [displayRangeMiles]);
+
   useEffect(() => {
     let active = true;
 
     const fetchLiveZones = async (lat: number, lng: number) => {
+      lastCentreRef.current = { lat, lng };
       try {
         const radiusMeters = Math.round(displayRangeMiles * 1609.344);
         const res = await fetch(`/api/airspace/restricted?lat=${lat}&lng=${lng}&radiusMeters=${radiusMeters}`);
@@ -78,26 +123,41 @@ export function useNoFlyZones() {
       }
     };
 
+    const noCentre = () => {
+      lastCentreRef.current = null;
+      if (active) setLiveZones([]);
+    };
+
     const update = () => {
+      if (!active) return;
+      const vehicle = vehicleRef.current;
+      if (vehicle && Date.now() - vehicle.ts < VEHICLE_POSITION_MAX_AGE_MS) {
+        void fetchLiveZones(vehicle.lat, vehicle.lng);
+        return;
+      }
       if (!navigator.geolocation) {
-        void fetchLiveZones(36.0957, -79.4378);
+        noCentre();
         return;
       }
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          void fetchLiveZones(pos.coords.latitude, pos.coords.longitude);
+          if (isUsablePosition(pos.coords.latitude, pos.coords.longitude)) {
+            void fetchLiveZones(pos.coords.latitude, pos.coords.longitude);
+          } else {
+            noCentre();
+          }
         },
-        () => {
-          void fetchLiveZones(36.0957, -79.4378);
-        },
+        noCentre,
         { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 },
       );
     };
+    updateRef.current = update;
 
     update();
     const interval = setInterval(update, 180000);
     return () => {
       active = false;
+      updateRef.current = () => {};
       clearInterval(interval);
     };
   }, [displayRangeMiles]);

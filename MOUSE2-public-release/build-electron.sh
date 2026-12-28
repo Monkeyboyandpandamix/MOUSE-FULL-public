@@ -1,4 +1,6 @@
 #!/bin/bash
+# Run from the project folder, wherever the script was started from.
+cd "$(dirname "$0")" || exit 1
 echo ""
 echo "==================================================="
 echo "  M.O.U.S.E. Ground Control Station"
@@ -41,19 +43,19 @@ echo "Building Electron application..."
 case "$(uname -s)" in
     Linux*)
         echo "Building for Linux..."
-        ./node_modules/.bin/electron-builder --linux --config electron-builder.config.js
+        ./node_modules/.bin/electron-builder --linux --config electron-builder.config.cjs
         ;;
     Darwin*)
         echo "Building for macOS..."
-        ./node_modules/.bin/electron-builder --mac --config electron-builder.config.js
+        ./node_modules/.bin/electron-builder --mac --config electron-builder.config.cjs
         ;;
     CYGWIN*|MINGW*|MSYS*)
         echo "Building for Windows..."
-        ./node_modules/.bin/electron-builder --win --config electron-builder.config.js
+        ./node_modules/.bin/electron-builder --win --config electron-builder.config.cjs
         ;;
     *)
         echo "Unknown platform. Building for current platform..."
-        ./node_modules/.bin/electron-builder --config electron-builder.config.js
+        ./node_modules/.bin/electron-builder --config electron-builder.config.cjs
         ;;
 esac
 

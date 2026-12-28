@@ -6,8 +6,9 @@ import { google } from 'googleapis';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { resolveDataDir } from "./dataDir";
 
-const DATA_DIR = './data';
+const DATA_DIR = resolveDataDir();
 const AUTH_FILE = path.join(DATA_DIR, 'google_auth.json');
 
 // OAuth 2.0 client credentials (for installed/desktop app flow)
@@ -16,12 +17,25 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
 const REDIRECT_URI = process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/google/callback';
 
-// Encryption key derived from environment - REQUIRED for secure operation
-// Falls back to REPL_ID for development in Replit environment
+// Encryption key derived from environment - REQUIRED for secure operation.
+// RI-SEC6: REPL_ID is no longer accepted. It is an identifier, not a secret, so it
+// gave no protection to the stored refresh tokens. The .env.example placeholders
+// are rejected for the same reason.
+export function encryptionKeySource(env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const v of [env.GOOGLE_AUTH_ENCRYPTION_KEY, env.SESSION_SECRET]) {
+    const s = String(v || "").trim();
+    if (!s) continue;
+    if (/^change-this/i.test(s) || s.length < 16) {
+      console.warn("WARNING: ignoring a placeholder or too-short (<16 chars) Google token encryption key.");
+      continue;
+    }
+    return s;
+  }
+  return null;
+}
+
 function getEncryptionKey(): Buffer {
-  const keySource = process.env.GOOGLE_AUTH_ENCRYPTION_KEY ||
-                    process.env.SESSION_SECRET ||
-                    process.env.REPL_ID;
+  const keySource = encryptionKeySource();
 
   if (!keySource) {
     // Only warn when Google OAuth is actually used (configured or has existing tokens)

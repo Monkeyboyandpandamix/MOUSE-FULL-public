@@ -128,6 +128,28 @@ export function VehicleSetupPanel() {
     }
   };
 
+  const [detectedFrame, setDetectedFrame] = useState<null | { label: string; motorCount: number | null; status: string; warnings: string[] }>(null);
+  const detectAirframe = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/mavlink/airframe/detect?connectionString=${encodeURIComponent(connectionString)}`);
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Airframe detection failed");
+      const a = data.airframe;
+      setDetectedFrame({
+        label: [a.frameClassName, a.frameTypeName].filter(Boolean).join(" "),
+        motorCount: a.motorCount,
+        status: a.status,
+        warnings: a.warnings || [],
+      });
+      if (a.motorCount) window.dispatchEvent(new CustomEvent("airframe-detected", { detail: a }));
+    } catch (e: any) {
+      toast.error(e.message || "Airframe detection failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const applyAirframeProfile = async () => {
     setBusy(true);
     try {
@@ -143,6 +165,7 @@ export function VehicleSetupPanel() {
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Airframe apply failed");
       toast.success(`Airframe switched: ${data.profileName}`);
+      if (data.script?.remotePath) toast.success(`Motor-matrix script uploaded to ${data.script.remotePath}`);
       if ((data.failed?.length || 0) > 0) toast.error(`Failed ${data.failed.length} parameter writes`);
       if (data.reboot?.success) toast.success("Flight controller reboot command sent");
     } catch (e: any) {
@@ -297,20 +320,48 @@ export function VehicleSetupPanel() {
           </div>
 
           <div className="space-y-2 rounded border p-2">
-            <Label className="text-xs">Copter Airframe Switch (Quad/Hex/Octa)</Label>
+            <Label className="text-xs">Copter Airframe (3-8 motors)</Label>
             <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={loadAirframeProfiles} disabled={busy}>Load Profiles</Button>
+              <Button size="sm" variant="outline" onClick={detectAirframe} disabled={busy || !connectionString}>Detect from FC</Button>
             </div>
-            <Tabs value={airframeProfile} onValueChange={setAirframeProfile}>
-              <TabsList className="grid grid-cols-3 w-full">
-                <TabsTrigger value="quad_x">Quad X</TabsTrigger>
-                <TabsTrigger value="hexa_x">Hexa X</TabsTrigger>
-                <TabsTrigger value="octa_x">Octa X</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            {detectedFrame && (
+              <div className="text-xs space-y-1" data-testid="detected-airframe">
+                <Badge variant={detectedFrame.status === "ok" ? "secondary" : "destructive"} className="text-xs">
+                  Flight controller: {detectedFrame.label || "unknown"}{detectedFrame.motorCount ? `, ${detectedFrame.motorCount} motors` : ""}
+                </Badge>
+                {detectedFrame.warnings.map((w) => (
+                  <p key={w} className="text-muted-foreground">{w}</p>
+                ))}
+              </div>
+            )}
+            {/* A choice, not tabs: there are no tab panels for tabs to control. */}
+            <div role="group" aria-label="Airframe profile" className="grid grid-cols-3 gap-1 w-full rounded-md bg-muted p-1">
+              {([
+                ["tri", "Tri (3)"], ["quad_x", "Quad X"], ["quad_plus", "Quad +"], ["quad_h", "Quad H"], ["penta", "Penta (5)"],
+                ["hexa_x", "Hexa X"], ["hexa_plus", "Hexa +"], ["y6", "Y6"], ["octa_x", "Octa X"], ["octa_plus", "Octa +"],
+              ] as const).map(([value, label]) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  variant={airframeProfile === value ? "default" : "ghost"}
+                  aria-pressed={airframeProfile === value}
+                  onClick={() => setAirframeProfile(value)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
             <p className="text-xs text-muted-foreground">
               Applies frame-class parameters and reboots FC so motor topology changes take effect.
             </p>
+            {airframeProfile === "penta" && (
+              <p className="text-xs text-amber-500">
+                5 motors run as an ArduPilot scripting motor matrix: the app uploads a generated Lua script (MAVFTP) and sets SCR_ENABLE=1
+                before the reboot. The default geometry is a regular pentagon; check it against your frame.
+              </p>
+            )}
             {airframeProfiles[airframeProfile]?.firmware && (
               <Badge variant="secondary" className="text-xs">
                 Firmware target: {airframeProfiles[airframeProfile].firmware}
@@ -319,7 +370,7 @@ export function VehicleSetupPanel() {
             <Button onClick={applyAirframeProfile} disabled={busy} className="w-full">
               Apply Airframe Profile
             </Button>
-            <Input
+            <Input aria-label="optional profiles csv"
               value={reconfigureProfiles}
               onChange={(e) => setReconfigureProfiles(e.target.value)}
               className="h-8 text-xs font-mono"
@@ -334,7 +385,7 @@ export function VehicleSetupPanel() {
             <Label className="text-xs">Optional Hardware Profiles</Label>
             <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={loadOptionalHardwareProfiles} disabled={busy}>Load Profiles</Button>
-              <Input
+              <Input aria-label="Optional Hardware Profiles"
                 value={optionalHardwareProfile}
                 onChange={(e) => setOptionalHardwareProfile(e.target.value)}
                 className="h-8 text-xs font-mono"
@@ -359,7 +410,7 @@ export function VehicleSetupPanel() {
           <p className="text-xs text-muted-foreground">
             Apply additional vehicle-specific tuning as a JSON array of parameter assignments.
           </p>
-          <Textarea rows={14} value={rawPatch} onChange={(e) => setRawPatch(e.target.value)} className="font-mono text-xs" />
+          <Textarea aria-label="Parameter patch JSON" rows={14} value={rawPatch} onChange={(e) => setRawPatch(e.target.value)} className="font-mono text-xs" />
           <Button variant="secondary" onClick={applyRawPatch} disabled={busy} className="w-full">
             Apply Patch
           </Button>

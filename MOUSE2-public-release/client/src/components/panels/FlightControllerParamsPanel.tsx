@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -239,11 +239,11 @@ export function FlightControllerParamsPanel() {
           </div>
           <div className="relative">
             <Search className="h-4 w-4 absolute left-3 top-3 text-muted-foreground" />
-            <Input className="pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search parameter" />
+            <Input aria-label="Search parameter" className="pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search parameter" />
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
             <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger className="h-9">
+              <SelectTrigger aria-label="Parameter category" className="h-9">
                 <SelectValue placeholder="Category" />
               </SelectTrigger>
               <SelectContent>
@@ -256,7 +256,7 @@ export function FlightControllerParamsPanel() {
               </SelectContent>
             </Select>
             <Select value={presetId} onValueChange={setPresetId}>
-              <SelectTrigger className="h-9">
+              <SelectTrigger aria-label="Parameter preset" className="h-9">
                 <SelectValue placeholder="Preset" />
               </SelectTrigger>
               <SelectContent>
@@ -305,7 +305,7 @@ export function FlightControllerParamsPanel() {
         <CardContent className="space-y-3">
           <div>
             <p className="text-xs text-muted-foreground mb-1">Selected</p>
-            <Input value={selected?.name || ""} readOnly placeholder="Pick a parameter" />
+            <Input aria-label="Pick a parameter" value={selected?.name || ""} readOnly placeholder="Pick a parameter" />
           </div>
           {selected && ARDUPILOT_META_BY_NAME[selected.name] && (
             <div className="text-xs rounded border p-2 bg-muted/40 space-y-1">
@@ -330,20 +330,20 @@ export function FlightControllerParamsPanel() {
           )}
           <div>
             <p className="text-xs text-muted-foreground mb-1">Value</p>
-            <Input value={editValue} onChange={(e) => setEditValue(e.target.value)} placeholder="Numeric value" />
+            <Input aria-label="Numeric value" value={editValue} onChange={(e) => setEditValue(e.target.value)} placeholder="Numeric value" />
           </div>
           <Button className="w-full" onClick={saveParam} disabled={!selected || loading} data-testid="button-save-param">
             <Save className="h-4 w-4 mr-1" /> Save Parameter
           </Button>
           <div className="pt-2 border-t" />
           <p className="text-xs text-muted-foreground">Bulk import JSON array:</p>
-          <Textarea value={bulkInput} onChange={(e) => setBulkInput(e.target.value)} rows={10} />
+          <Textarea aria-label="Bulk import JSON array" value={bulkInput} onChange={(e) => setBulkInput(e.target.value)} rows={10} />
           <Button variant="secondary" className="w-full" onClick={importParams} disabled={loading} data-testid="button-import-params">
             <Upload className="h-4 w-4 mr-1" /> Import Parameters
           </Button>
           <div className="pt-2 border-t" />
           <p className="text-xs text-muted-foreground">Compare FC against parameter file JSON:</p>
-          <Textarea value={compareInput} onChange={(e) => setCompareInput(e.target.value)} rows={8} />
+          <Textarea aria-label="Parameter file JSON to compare" value={compareInput} onChange={(e) => setCompareInput(e.target.value)} rows={8} />
           <Button variant="outline" className="w-full" onClick={compareParams} disabled={loading}>
             Compare with FC
           </Button>

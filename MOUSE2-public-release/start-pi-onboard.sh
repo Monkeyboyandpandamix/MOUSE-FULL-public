@@ -1,4 +1,6 @@
 #!/bin/bash
+# Run from the project folder, wherever the script was started from.
+cd "$(dirname "$0")" || exit 1
 echo ""
 echo "==================================================="
 echo "  M.O.U.S.E. Ground Control Station"
@@ -88,8 +90,8 @@ if [ $? -ne 0 ]; then
     if grep -q "ERR_MODULE_NOT_FOUND" /tmp/build_error.log; then
         echo ""
         echo "Module resolution issue detected. Cleaning and reinstalling..."
+        # Keep package-lock.json: it pins every dependency version.
         rm -rf node_modules
-        rm -f package-lock.json
         npm cache clean --force
         install_deps
         

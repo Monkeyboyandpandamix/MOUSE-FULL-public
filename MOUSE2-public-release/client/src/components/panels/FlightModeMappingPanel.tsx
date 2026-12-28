@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { usePermissions } from "@/hooks/usePermissions";
-import { useAppState } from "@/contexts/AppStateContext";
 import { FcConnectionBadge, useFcConnectionString } from "@/components/shared/FcConnectionBadge";
 import { toast } from "sonner";
 import { reportApiError } from "@/lib/apiErrors";
@@ -41,7 +40,6 @@ const initialMapping: MappingState = {
 
 export function FlightModeMappingPanel() {
   const { hasPermission } = usePermissions();
-  const { selectedDrone } = useAppState();
   const canUse = hasPermission("system_settings") || hasPermission("run_terminal");
   const [busy, setBusy] = useState(false);
   const connectionString = useFcConnectionString();
@@ -123,7 +121,7 @@ export function FlightModeMappingPanel() {
               return (
                 <div key={key} className="space-y-1">
                   <Label className="text-xs">{key}</Label>
-                  <Input
+                  <Input aria-label={key}
                     type="number"
                     value={mapping[key]}
                     onChange={(e) => setMapping((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
@@ -135,7 +133,7 @@ export function FlightModeMappingPanel() {
           </div>
           <div className="space-y-1">
             <Label className="text-xs">MODE_CH (flight mode switch RC channel)</Label>
-            <Input
+            <Input aria-label="MODE_CH (flight mode switch RC channel)"
               type="number"
               value={mapping.MODE_CH}
               onChange={(e) => setMapping((prev) => ({ ...prev, MODE_CH: Number(e.target.value) }))}
@@ -161,7 +159,7 @@ export function FlightModeMappingPanel() {
           {(["RCMAP_ROLL", "RCMAP_PITCH", "RCMAP_THROTTLE", "RCMAP_YAW"] as const).map((key) => (
             <div key={key} className="space-y-1">
               <Label className="text-xs">{key}</Label>
-              <Input
+              <Input aria-label={key}
                 type="number"
                 value={mapping[key]}
                 onChange={(e) => setMapping((prev) => ({ ...prev, [key]: Number(e.target.value) }))}

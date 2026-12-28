@@ -39,15 +39,9 @@ interface BME688Reading {
   h2Ppm: number;
   coPpm: number;
   ethanolPpm: number;
-  healthRisk: 'GOOD' | 'MODERATE' | 'HIGH' | 'CRITICAL';
+  healthRisk: 'GOOD' | 'MODERATE' | 'HIGH' | 'CRITICAL' | 'UNKNOWN' | 'SIMULATED';
   healthRiskDesc: string;
-}
-
-interface BME688Status {
-  success: boolean;
-  sensorAvailable: boolean;
-  platform: string;
-  message: string;
+  estimateNote?: string;
 }
 
 function transformToReading(data: any): BME688Reading | null {
@@ -69,8 +63,10 @@ function transformToReading(data: any): BME688Reading | null {
     h2Ppm: data.h2Ppm ?? data.h2_level ?? 0,
     coPpm: data.coPpm ?? data.co_level ?? 0,
     ethanolPpm: data.ethanolPpm ?? data.ethanol_level ?? 0,
-    healthRisk: data.healthRisk ?? data.health_risk_level ?? 'GOOD',
-    healthRiskDesc: data.healthRiskDesc ?? data.health_risk_description ?? 'No data available'
+    // No assessment must never be shown as GOOD (RI-S11).
+    healthRisk: data.healthRisk ?? data.health_risk_level ?? 'UNKNOWN',
+    healthRiskDesc: data.healthRiskDesc ?? data.health_risk_description ?? 'No data available',
+    estimateNote: typeof data.estimateNote === 'string' ? data.estimateNote : undefined,
   };
 }
 
@@ -155,7 +151,7 @@ export default function BME688Panel() {
             <Activity className={`h-4 w-4 mr-1 ${autoRefresh ? 'text-green-500 animate-pulse' : ''}`} />
             {autoRefresh ? 'Live' : 'Paused'}
           </Button>
-          <Button
+          <Button aria-label="Refresh readings"
             variant="outline"
             size="sm"
             onClick={handleManualRefresh}
@@ -172,7 +168,8 @@ export default function BME688Panel() {
           <Card className={`${getHealthRiskColor(reading.healthRisk)} bg-opacity-20 border-2`}
                 style={{ borderColor: reading.healthRisk === 'CRITICAL' ? '#ef4444' : 
                          reading.healthRisk === 'HIGH' ? '#f97316' :
-                         reading.healthRisk === 'MODERATE' ? '#eab308' : '#22c55e' }}>
+                         reading.healthRisk === 'MODERATE' ? '#eab308' :
+                         reading.healthRisk === 'GOOD' ? '#22c55e' : '#6b7280' }}>
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -180,14 +177,21 @@ export default function BME688Panel() {
                     <Skull className="h-8 w-8 text-red-500 animate-pulse" />
                   ) : reading.healthRisk === 'HIGH' ? (
                     <AlertTriangle className="h-8 w-8 text-orange-500" />
-                  ) : (
+                  ) : reading.healthRisk === 'GOOD' ? (
                     <Leaf className="h-8 w-8 text-green-500" />
+                  ) : (
+                    <AlertTriangle className="h-8 w-8 text-gray-400" />
                   )}
                   <div>
                     <p className={`text-2xl font-bold ${getHealthRiskTextColor(reading.healthRisk)}`}>
                       {reading.healthRisk}
                     </p>
                     <p className="text-sm text-muted-foreground">{reading.healthRiskDesc}</p>
+                    {reading.estimateNote && (
+                      <p className="text-[10px] text-muted-foreground mt-1 max-w-md" data-testid="text-bme688-estimate-note">
+                        {reading.estimateNote}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="text-right">
@@ -232,7 +236,7 @@ export default function BME688Panel() {
                   <span className="text-2xl font-mono font-bold">{reading.humidity.toFixed(1)}</span>
                   <span className="text-sm text-muted-foreground">%</span>
                 </div>
-                <Progress value={reading.humidity} className="h-1 mt-1" />
+                <Progress aria-label="Humidity" value={reading.humidity} className="h-1 mt-1" />
               </CardContent>
             </Card>
 

@@ -26,7 +26,7 @@ echo ""
 # Check for Node.js
 if ! command -v node &> /dev/null; then
     echo "ERROR: Node.js is not installed!"
-    echo "Please install Node.js v18+ from https://nodejs.org/"
+    echo "Please install Node.js 20.19+ (or 22.12+) from https://nodejs.org/"
     exit 1
 fi
 
@@ -53,6 +53,17 @@ echo ""
 echo "Step 3: Copying files to standalone package..."
 cp -r dist/* "$OUTPUT_DIR/$DIST_NAME/" 2>/dev/null || true
 
+# Files the server reads at run time from its working folder: the Python
+# bridges, plugins, database migrations, bundled airspace data and the Python
+# dependency list. Without them the package starts but cannot fly anything.
+mkdir -p "$OUTPUT_DIR/$DIST_NAME/server/db" "$OUTPUT_DIR/$DIST_NAME/client/public"
+cp -r scripts "$OUTPUT_DIR/$DIST_NAME/"
+cp -r plugins "$OUTPUT_DIR/$DIST_NAME/"
+cp -r server/db/migrations "$OUTPUT_DIR/$DIST_NAME/server/db/"
+cp -r client/public/airspace "$OUTPUT_DIR/$DIST_NAME/client/public/"
+cp requirements.txt "$OUTPUT_DIR/$DIST_NAME/"
+find "$OUTPUT_DIR/$DIST_NAME" -name __pycache__ -type d -prune -exec rm -rf {} +
+
 # Copy configuration files
 cp .env.example "$OUTPUT_DIR/$DIST_NAME/"
 cp README.md "$OUTPUT_DIR/$DIST_NAME/" 2>/dev/null || true
@@ -77,7 +88,7 @@ const prodPkg = {
   },
   dependencies: pkg.dependencies || {},
   optionalDependencies: pkg.optionalDependencies || {},
-  engines: { node: '>=18.0.0' }
+  engines: { node: '^20.19.0 || >=22.12.0' }
 };
 console.log(JSON.stringify(prodPkg, null, 2));
 " > "$OUTPUT_DIR/$DIST_NAME/package.json"
@@ -169,8 +180,8 @@ fi
 
 # Check Node.js version
 NODE_VERSION=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
-if [ "$NODE_VERSION" -lt 18 ]; then
-    echo "WARNING: Node.js version is below v18. Some features may not work."
+if [ "$NODE_VERSION" -lt 20 ]; then
+    echo "WARNING: Node.js version is below v20. Node 20.19+ or 22.12+ is required."
     echo "Current version: $(node -v)"
     echo ""
 fi
@@ -289,7 +300,7 @@ M.O.U.S.E. GROUND CONTROL STATION - INSTALLATION GUIDE
 
 SYSTEM REQUIREMENTS
 -------------------
-- Node.js v18 or higher (download from https://nodejs.org/)
+- Node.js 20.19+ or 22.12+ (download from https://nodejs.org/)
 - 2GB RAM minimum (4GB recommended)
 - 500MB disk space
 - Modern web browser (Chrome, Firefox, Edge, Safari)
@@ -300,7 +311,7 @@ Windows:
   1. Install Node.js from https://nodejs.org/ (LTS version)
   2. Double-click start-windows.bat
   3. Browser opens automatically to http://localhost:5000
-  4. Login with admin/admin123 (change password immediately!)
+  4. Sign in with the admin account from data/bootstrap_credentials.txt
 
 Linux/macOS:
   1. Install Node.js: sudo apt install nodejs npm
@@ -317,8 +328,9 @@ Raspberry Pi (Onboard Mode):
 
 FIRST-TIME SETUP
 ----------------
-1. Login with default admin account (admin/admin123)
-2. IMMEDIATELY change the admin password in User Management
+1. Sign in as admin with the password in data/bootstrap_credentials.txt
+   (created on first start; or set DEFAULT_ADMIN_PASSWORD in .env first)
+2. Change the passwords in Admin > Users, then delete that file
 3. Configure your base location in Settings > General
 4. (Optional) Set up Google integration for cloud backup
 
@@ -356,7 +368,7 @@ INCLUDED FILES
 TROUBLESHOOTING
 ---------------
 "Node.js not found":
-  - Install Node.js v18+ from https://nodejs.org/
+  - Install Node.js 20.19+ (or 22.12+) from https://nodejs.org/
 
 "Port 5000 already in use":
   - Change PORT in .env file, or
@@ -373,9 +385,9 @@ TROUBLESHOOTING
 
 DEFAULT LOGIN
 -------------
-Username: admin
-Password: admin123
-IMPORTANT: Change this password immediately after first login!
+On first start the server creates admin, operator and viewer accounts with
+random passwords and writes them to data/bootstrap_credentials.txt.
+Change them after the first sign-in, then delete the file.
 
 SUPPORT
 -------
@@ -423,6 +435,6 @@ echo "  1. Copy the archive to target machine"
 echo "  2. Extract the archive"
 echo "  3. Run the appropriate start script"
 echo ""
-echo "Node.js v18+ is required on the target machine."
+echo "Node.js 20.19+ (or 22.12+) is required on the target machine."
 echo "Download from: https://nodejs.org/"
 echo ""

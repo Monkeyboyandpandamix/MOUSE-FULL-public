@@ -4,38 +4,49 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { 
-  Shield, 
-  Circle, 
-  Pencil, 
-  MapPin, 
-  Navigation, 
-  Search, 
-  Trash2, 
-  Plus, 
+import { circleZoneError, parseOptionalNumber, zoneAltitudes } from "@/lib/geofenceInput";
+import {
+  Shield,
+  Circle,
+  Pencil,
+  Navigation,
+  Search,
+  Trash2,
+  Plus,
   CheckCircle,
   MousePointer,
   Undo2,
   Map,
   Satellite,
   Moon,
-  Locate
+  Locate,
 } from "lucide-react";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import {
+  clearLegacyLocalZones,
+  fetchDroneGeofence,
+  isPlaceholderZone,
+  legacyLocalZones,
+  readMirroredZones,
+  saveDroneGeofence,
+  writeMirroredZones,
+} from "@/lib/droneGeofence";
 import { toast } from "sonner";
-import { reportApiError } from "@/lib/apiErrors";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useAppState } from "@/contexts/AppStateContext";
 import { FcConnectionBadge, useFcConnectionString } from "@/components/shared/FcConnectionBadge";
 import { Lock } from "lucide-react";
+import { MAP_TILES } from "@/lib/mapTiles";
 import { MapContainer, TileLayer, Circle as LeafletCircle, Polygon, Marker, useMapEvents, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { MapErrorBoundary } from "@/components/map/MapErrorBoundary";
+import { ServerGeofenceFeedCard } from "./ServerGeofenceFeedCard";
+import { LostLinkCard } from "./LostLinkCard";
 import { NoFlyZoneLegend } from "@/components/map/NoFlyZoneLegend";
+import { MapKeyboardAccess } from "@/components/map/MapKeyboardAccess";
 
 interface GeofenceZone {
   id: string;
@@ -43,6 +54,8 @@ interface GeofenceZone {
   type: "circle" | "custom" | "polygon"; // "polygon" kept for legacy compatibility
   enabled: boolean;
   action: "rtl" | "land" | "hover" | "warn";
+  /** inclusion: stay inside (default). exclusion: no-fly area, breached when inside. */
+  kind?: "inclusion" | "exclusion";
   center?: { lat: number; lng: number };
   radius?: number;
   points?: { lat: number; lng: number }[];
@@ -53,23 +66,17 @@ interface GeofenceZone {
 // Helper to check if zone is a custom/polygon type (for legacy compatibility)
 const isCustomZone = (type: string) => type === "custom" || type === "polygon";
 
-// Default location - Burlington, NC
+// Initial map view only (until the browser's location or a zone is known).
+// No zone is ever created here: a new drone starts with none.
 const DEFAULT_LAT = 36.0957;
 const DEFAULT_LNG = -79.4378;
 
-const defaultZones: GeofenceZone[] = [
-  {
-    id: "home_zone",
-    name: "Home Base Perimeter",
-    type: "circle",
-    enabled: true,
-    action: "rtl",
-    center: { lat: DEFAULT_LAT, lng: DEFAULT_LNG },
-    radius: 500,
-    maxAltitude: 120,
-    minAltitude: 0
-  }
-];
+type SyncState =
+  | { status: "local" }
+  | { status: "loading" }
+  | { status: "saved" }
+  | { status: "saving" }
+  | { status: "error"; message: string };
 
 // Fix Leaflet default marker icon
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -114,10 +121,77 @@ export function GeofencingPanel() {
   const { hasPermission } = usePermissions();
   const { selectedDrone } = useAppState();
   const canManageGeofences = hasPermission('manage_geofences');
-  const [zones, setZones] = useState<GeofenceZone[]>(() => {
-    const saved = localStorage.getItem('mouse_geofence_zones');
-    return saved ? JSON.parse(saved) : defaultZones;
-  });
+  const droneId = selectedDrone?.id != null ? String(selectedDrone.id) : null;
+  const droneName = (selectedDrone as any)?.name || (selectedDrone as any)?.callsign || "this drone";
+  // GEOFENCE-SYNC: the selected drone's zones live on the server (enforcer,
+  // follow). Without a drone, edits stay in this browser as a draft.
+  const [zones, setZonesState] = useState<GeofenceZone[]>(() =>
+    droneId ? [] : readMirroredZones().filter((z) => !isPlaceholderZone(z)),
+  );
+  const [syncState, setSyncState] = useState<SyncState>(droneId ? { status: "loading" } : { status: "local" });
+  const [legacyZones, setLegacyZones] = useState<GeofenceZone[]>(() => legacyLocalZones() as GeofenceZone[]);
+  const loadedFor = useRef<string | null>(null);
+  const dirty = useRef(false);
+  const pendingSave = useRef<{ droneId: string; zones: GeofenceZone[] } | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const setZones = useCallback((update: GeofenceZone[] | ((prev: GeofenceZone[]) => GeofenceZone[])) => {
+    dirty.current = true;
+    setZonesState(update);
+  }, []);
+
+  const flushSave = useCallback(async () => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const job = pendingSave.current;
+    pendingSave.current = null;
+    if (!job) return;
+    setSyncState({ status: "saving" });
+    try {
+      await saveDroneGeofence(job.droneId, job.zones);
+      if (loadedFor.current === job.droneId) {
+        dirty.current = false;
+        setSyncState({ status: "saved" });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Save failed";
+      setSyncState({ status: "error", message });
+      toast.error(`Geofence not saved to the drone: ${message}`);
+    }
+  }, []);
+
+  // Load the selected drone's zones (saving any unsaved edits of the previous one first).
+  useEffect(() => {
+    if (pendingSave.current && pendingSave.current.droneId !== droneId) void flushSave();
+    loadedFor.current = null;
+    dirty.current = false;
+    if (!droneId) {
+      setSyncState({ status: "local" });
+      return;
+    }
+    let cancelled = false;
+    setSyncState({ status: "loading" });
+    fetchDroneGeofence(droneId)
+      .then((fence) => {
+        if (cancelled) return;
+        loadedFor.current = droneId;
+        dirty.current = false;
+        setZonesState(fence.zones as GeofenceZone[]);
+        setSelectedZone(null);
+        setSyncState({ status: "saved" });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setSyncState({ status: "error", message: error instanceof Error ? error.message : "Could not load zones" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [droneId, flushSave]);
+
+  useEffect(() => () => void flushSave(), [flushSave]);
   const [selectedZone, setSelectedZone] = useState<GeofenceZone | null>(null);
   const [editMode, setEditMode] = useState<"circle" | "custom">("circle");
   const [searchQuery, setSearchQuery] = useState("");
@@ -133,7 +207,8 @@ export function GeofencingPanel() {
     radius: "500",
     maxAltitude: "120",
     minAltitude: "0",
-    action: "rtl" as const
+    action: "rtl" as const,
+    kind: "inclusion" as "inclusion" | "exclusion",
   });
 
   const [drawingPoints, setDrawingPoints] = useState<{ lat: number; lng: number }[]>([]);
@@ -156,10 +231,7 @@ export function GeofencingPanel() {
       url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
     },
-    dark: {
-      url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-    },
+    dark: MAP_TILES.dark,
     satellite: {
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       attribution: '&copy; <a href="https://www.esri.com/">Esri</a>'
@@ -180,10 +252,30 @@ export function GeofencingPanel() {
     }
   };
 
+  // Mirror for the map overlays and no-fly checks; save the drone's zones (debounced).
   useEffect(() => {
-    localStorage.setItem('mouse_geofence_zones', JSON.stringify(zones));
-    window.dispatchEvent(new CustomEvent('geofence-updated'));
-  }, [zones]);
+    writeMirroredZones(zones);
+    if (!droneId || loadedFor.current !== droneId || !dirty.current || !canManageGeofences) return;
+    pendingSave.current = { droneId, zones };
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => void flushSave(), 600);
+  }, [zones, droneId, canManageGeofences, flushSave]);
+
+  const importLegacyZones = () => {
+    if (!droneId || loadedFor.current !== droneId) return;
+    setZones((prev) => {
+      const ids = new Set(prev.map((z) => z.id));
+      return [...prev, ...legacyZones.filter((z) => !ids.has(z.id))];
+    });
+    clearLegacyLocalZones();
+    setLegacyZones([]);
+    toast.success(`Saving ${legacyZones.length} zone(s) from this browser to ${droneName}`);
+  };
+
+  const dismissLegacyZones = () => {
+    clearLegacyLocalZones();
+    setLegacyZones([]);
+  };
 
   const handleSearch = async () => {
     if (!searchQuery.trim()) return;
@@ -273,14 +365,21 @@ export function GeofencingPanel() {
     const lng = parseFloat(newZone.lng);
     const radius = parseFloat(newZone.radius);
     
-    if (!newZone.name) {
+    if (!newZone.name.trim()) {
       toast.error("Please enter a zone name");
       return;
     }
 
+    const altitudes = zoneAltitudes(newZone.minAltitude, newZone.maxAltitude);
+    if (!altitudes.ok) {
+      toast.error(altitudes.error);
+      return;
+    }
+
     if (editMode === "circle") {
-      if (isNaN(lat) || isNaN(lng) || isNaN(radius)) {
-        toast.error("Please set a center point and radius");
+      const circleError = circleZoneError(lat, lng, radius);
+      if (circleError) {
+        toast.error(circleError);
         return;
       }
 
@@ -290,10 +389,11 @@ export function GeofencingPanel() {
         type: "circle",
         enabled: true,
         action: newZone.action,
+        kind: newZone.kind,
         center: { lat, lng },
         radius: radius,
-        maxAltitude: parseFloat(newZone.maxAltitude) || 120,
-        minAltitude: parseFloat(newZone.minAltitude) || 0
+        maxAltitude: altitudes.maxAltitude,
+        minAltitude: altitudes.minAltitude
       };
 
       setZones(prev => [...prev, zone]);
@@ -310,9 +410,10 @@ export function GeofencingPanel() {
         type: "custom",
         enabled: true,
         action: newZone.action,
+        kind: newZone.kind,
         points: drawingPoints,
-        maxAltitude: parseFloat(newZone.maxAltitude) || 120,
-        minAltitude: parseFloat(newZone.minAltitude) || 0
+        maxAltitude: altitudes.maxAltitude,
+        minAltitude: altitudes.minAltitude
       };
 
       setZones(prev => [...prev, zone]);
@@ -320,7 +421,7 @@ export function GeofencingPanel() {
     }
 
     // Reset form
-    setNewZone({ name: "", lat: "", lng: "", radius: "500", maxAltitude: "120", minAltitude: "0", action: "rtl" });
+    setNewZone({ name: "", lat: "", lng: "", radius: "500", maxAltitude: "120", minAltitude: "0", action: "rtl", kind: "inclusion" });
     setDrawingPoints([]);
     setIsDrawing(false);
   };
@@ -343,10 +444,10 @@ export function GeofencingPanel() {
 
   const getActionBadge = (action: string) => {
     switch (action) {
-      case "rtl": return <Badge className="bg-amber-500">RTL</Badge>;
-      case "land": return <Badge className="bg-red-500">Land</Badge>;
-      case "hover": return <Badge className="bg-blue-500">Hover</Badge>;
-      case "warn": return <Badge className="bg-yellow-500">Warn Only</Badge>;
+      case "rtl": return <Badge className="bg-amber-700 text-white">RTL</Badge>;
+      case "land": return <Badge className="bg-red-700 text-white">Land</Badge>;
+      case "hover": return <Badge className="bg-blue-700 text-white">Hover</Badge>;
+      case "warn": return <Badge className="bg-yellow-700 text-white">Warn Only</Badge>;
       default: return <Badge>Unknown</Badge>;
     }
   };
@@ -388,9 +489,15 @@ export function GeofencingPanel() {
             key={mapStyle}
             attribution={mapTiles[mapStyle].attribution}
             url={mapTiles[mapStyle].url}
+            className={(mapTiles[mapStyle] as { className?: string }).className}
           />
           
           <MapCenterOnZone center={mapCenter} />
+          <MapKeyboardAccess
+            label="Geofence map"
+            onPlace={isDrawing ? (editMode === "circle" ? handleCircleCenter : handleAddPoint) : undefined}
+            placeAction={editMode === "circle" ? "sets the zone centre" : "adds a boundary point"}
+          />
           
           {isDrawing && (
             <MapClickHandler
@@ -452,7 +559,7 @@ export function GeofencingPanel() {
 
           {/* Preview markers for custom shape */}
           {editMode === "custom" && drawingPoints.map((point, idx) => (
-            <Marker
+            <Marker title={`Zone point ${idx + 1}`}
               key={idx}
               position={[point.lat, point.lng]}
             />
@@ -558,9 +665,42 @@ export function GeofencingPanel() {
       {/* Right - Controls */}
       <div className="w-96 border-l border-border bg-card/50 flex flex-col overflow-hidden">
         <div className="p-4 border-b border-border shrink-0">
-          <div className="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 mb-3 text-xs text-amber-700 dark:text-amber-300">
-            <strong>Two sources:</strong> Zones are stored locally; FC has its own fence. Use &quot;Download FC Fence&quot; to sync from FC, or &quot;Upload to FC&quot; to apply your zones.
+          <div
+            role="status"
+            data-testid="geofence-sync-status"
+            className={
+              syncState.status === "error"
+                ? "rounded-md border border-destructive/60 bg-destructive/10 px-3 py-2 mb-3 text-xs text-destructive"
+                : "rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 mb-3 text-xs text-amber-700 dark:text-amber-300"
+            }
+          >
+            {syncState.status === "local" && (
+              <><strong>No drone selected:</strong> zones are a draft in this browser only. Select a drone to save them where the server geofence enforces them.</>
+            )}
+            {syncState.status === "loading" && <>Loading {droneName}&apos;s zones…</>}
+            {syncState.status === "saving" && <>Saving to {droneName}…</>}
+            {syncState.status === "saved" && (
+              <><strong>Saved to {droneName}.</strong> The server geofence enforces these zones while its feed is live. The flight controller keeps its own fence: upload a keep-in zone in Settings → Flight Controller.</>
+            )}
+            {syncState.status === "error" && (
+              <><strong>Not saved:</strong> {syncState.message}</>
+            )}
           </div>
+          {legacyZones.length > 0 && droneId && syncState.status === "saved" && (
+            <div className="rounded-md border border-primary/40 bg-primary/5 px-3 py-2 mb-3 text-xs space-y-2" data-testid="geofence-legacy-import">
+              <p>
+                This browser holds {legacyZones.length} zone(s) from an earlier version, which were never sent to the server.
+              </p>
+              <div className="flex gap-2">
+                <Button size="sm" className="h-7 text-xs" onClick={importLegacyZones} disabled={!canManageGeofences}>
+                  Save them to {droneName}
+                </Button>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={dismissLegacyZones}>
+                  Discard
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-lg font-bold flex items-center gap-2">
@@ -569,7 +709,7 @@ export function GeofencingPanel() {
               </h2>
               <p className="text-xs text-muted-foreground">Define flight boundaries</p>
             </div>
-            <Badge className={zones.some(z => z.enabled) ? "bg-emerald-500" : "bg-gray-500"}>
+            <Badge className={zones.some(z => z.enabled) ? "bg-emerald-700 text-white" : "bg-gray-700 text-white"}>
               {zones.filter(z => z.enabled).length} Active
             </Badge>
           </div>
@@ -588,24 +728,31 @@ export function GeofencingPanel() {
               <CardTitle className="text-sm">Create Geofence</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              <Tabs value={editMode} onValueChange={(v) => {
-                setEditMode(v as "circle" | "custom");
-                setDrawingPoints([]);
-                setIsDrawing(false);
-              }}>
-                <TabsList className="grid grid-cols-2 w-full h-8">
-                  <TabsTrigger value="circle" className="text-xs flex items-center gap-1">
-                    <Circle className="h-3 w-3" /> Circular
-                  </TabsTrigger>
-                  <TabsTrigger value="custom" className="text-xs flex items-center gap-1">
-                    <Pencil className="h-3 w-3" /> Hand Drawn
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
+              {/* A two-way choice, not tabs: there are no tab panels for tabs to control. */}
+              <div role="group" aria-label="Zone shape" className="grid grid-cols-2 gap-1 w-full rounded-md bg-muted p-1">
+                {([["circle", "Circular", Circle], ["custom", "Hand Drawn", Pencil]] as const).map(([mode, label, Icon]) => (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="sm"
+                    variant={editMode === mode ? "default" : "ghost"}
+                    aria-pressed={editMode === mode}
+                    className="h-7 text-xs flex items-center gap-1"
+                    onClick={() => {
+                      setEditMode(mode);
+                      setDrawingPoints([]);
+                      setIsDrawing(false);
+                    }}
+                    data-testid={`button-zone-shape-${mode}`}
+                  >
+                    <Icon className="h-3 w-3" /> {label}
+                  </Button>
+                ))}
+              </div>
 
               <div className="space-y-1">
                 <Label className="text-xs">Zone Name</Label>
-                <Input 
+                <Input aria-label="Zone Name" 
                   placeholder="e.g., Flight Area Alpha"
                   value={newZone.name}
                   onChange={(e) => setNewZone(prev => ({ ...prev, name: e.target.value }))}
@@ -618,7 +765,7 @@ export function GeofencingPanel() {
               <div className="space-y-1">
                 <Label className="text-xs">Search Location</Label>
                 <div className="flex gap-1">
-                  <Input 
+                  <Input aria-label="Search Location" 
                     placeholder="Enter address..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -626,10 +773,10 @@ export function GeofencingPanel() {
                     className="h-8 text-sm"
                     data-testid="input-geofence-address"
                   />
-                  <Button size="sm" className="h-8 px-2" onClick={handleSearch} disabled={isSearching}>
+                  <Button aria-label="Search" size="sm" className="h-8 px-2" onClick={handleSearch} disabled={isSearching}>
                     <Search className="h-3 w-3" />
                   </Button>
-                  <Button size="sm" variant="outline" className="h-8 px-2" onClick={useCurrentLocation}>
+                  <Button aria-label="Use current location" size="sm" variant="outline" className="h-8 px-2" onClick={useCurrentLocation}>
                     <Navigation className="h-3 w-3" />
                   </Button>
                 </div>
@@ -654,7 +801,7 @@ export function GeofencingPanel() {
                   <div className="grid grid-cols-2 gap-2">
                     <div className="space-y-1">
                       <Label className="text-xs">Latitude</Label>
-                      <Input 
+                      <Input aria-label="Latitude" 
                         type="number" 
                         step="any"
                         value={newZone.lat}
@@ -665,7 +812,7 @@ export function GeofencingPanel() {
                     </div>
                     <div className="space-y-1">
                       <Label className="text-xs">Longitude</Label>
-                      <Input 
+                      <Input aria-label="Longitude" 
                         type="number" 
                         step="any"
                         value={newZone.lng}
@@ -677,7 +824,7 @@ export function GeofencingPanel() {
                   </div>
                   <div className="space-y-1">
                     <Label className="text-xs">Radius (meters)</Label>
-                    <Input 
+                    <Input aria-label="Radius (meters)" 
                       type="number"
                       value={newZone.radius}
                       onChange={(e) => setNewZone(prev => ({ ...prev, radius: e.target.value }))}
@@ -700,7 +847,7 @@ export function GeofencingPanel() {
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
                   <Label className="text-xs">Max Alt (m)</Label>
-                  <Input 
+                  <Input aria-label="Max Alt (m)" 
                     type="number"
                     value={newZone.maxAltitude}
                     onChange={(e) => setNewZone(prev => ({ ...prev, maxAltitude: e.target.value }))}
@@ -710,7 +857,7 @@ export function GeofencingPanel() {
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">Min Alt (m)</Label>
-                  <Input 
+                  <Input aria-label="Min Alt (m)" 
                     type="number"
                     value={newZone.minAltitude}
                     onChange={(e) => setNewZone(prev => ({ ...prev, minAltitude: e.target.value }))}
@@ -721,12 +868,31 @@ export function GeofencingPanel() {
               </div>
 
               <div className="space-y-1">
+                <Label className="text-xs">Zone Type</Label>
+                <Select
+                  value={newZone.kind}
+                  onValueChange={(v) => setNewZone(prev => ({ ...prev, kind: v as "inclusion" | "exclusion" }))}
+                >
+                  <SelectTrigger aria-label="Zone Type" className="h-8 text-sm" data-testid="select-new-zone-kind">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="inclusion">Keep inside (inclusion)</SelectItem>
+                    <SelectItem value="exclusion">No-fly area (exclusion)</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-[10px] text-muted-foreground">
+                  Several inclusion zones combine: the vehicle may be in any of them. Altitudes are relative to home.
+                </p>
+              </div>
+
+              <div className="space-y-1">
                 <Label className="text-xs">Breach Action</Label>
                 <Select 
                   value={newZone.action}
                   onValueChange={(v) => setNewZone(prev => ({ ...prev, action: v as "rtl" }))}
                 >
-                  <SelectTrigger className="h-8 text-sm" data-testid="select-new-breach-action">
+                  <SelectTrigger aria-label="Breach Action" className="h-8 text-sm" data-testid="select-new-breach-action">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -787,7 +953,7 @@ export function GeofencingPanel() {
                       </div>
                       <div className="flex items-center gap-2">
                         {getActionBadge(zone.action)}
-                        <Switch 
+                        <Switch aria-label={`Enable zone ${zone.name}`} 
                           checked={zone.enabled}
                           onCheckedChange={(checked) => toggleZone(zone.id, checked)}
                           onClick={(e) => e.stopPropagation()}
@@ -802,7 +968,7 @@ export function GeofencingPanel() {
                       {isCustomZone(zone.type) && zone.points && (
                         <span>{zone.points.length} boundary points</span>
                       )}
-                      {zone.maxAltitude && <span className="ml-2">| Max: {zone.maxAltitude}m</span>}
+                      {zone.maxAltitude != null && Number.isFinite(zone.maxAltitude) && <span className="ml-2">| Max: {zone.maxAltitude}m</span>}
                     </div>
                   </div>
                 ))
@@ -835,7 +1001,7 @@ export function GeofencingPanel() {
                     value={selectedZone.action}
                     onValueChange={(v) => updateZoneAction(selectedZone.id, v as GeofenceZone["action"])}
                   >
-                    <SelectTrigger className="h-8 text-sm" data-testid="select-breach-action">
+                    <SelectTrigger aria-label="Breach Action" className="h-8 text-sm" data-testid="select-breach-action">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -849,11 +1015,14 @@ export function GeofencingPanel() {
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
                     <Label className="text-xs">Max Alt (m)</Label>
-                    <Input 
+                    <Input aria-label="Max Alt (m)" 
                       type="number" 
-                      value={selectedZone.maxAltitude || ""} 
+                      value={selectedZone.maxAltitude ?? ""} 
                       onChange={(e) => {
-                        const val = parseFloat(e.target.value);
+                        // Blank is "no limit"; text that is not a number is ignored.
+                        const parsed = parseOptionalNumber(e.target.value);
+                        if (!parsed.ok) return;
+                        const val = parsed.value;
                         setZones(prev => prev.map(z => 
                           z.id === selectedZone.id ? { ...z, maxAltitude: val } : z
                         ));
@@ -865,11 +1034,14 @@ export function GeofencingPanel() {
                   </div>
                   <div className="space-y-1">
                     <Label className="text-xs">Min Alt (m)</Label>
-                    <Input 
+                    <Input aria-label="Min Alt (m)" 
                       type="number" 
-                      value={selectedZone.minAltitude || ""} 
+                      value={selectedZone.minAltitude ?? ""} 
                       onChange={(e) => {
-                        const val = parseFloat(e.target.value);
+                        // Blank is "no limit"; text that is not a number is ignored.
+                        const parsed = parseOptionalNumber(e.target.value);
+                        if (!parsed.ok) return;
+                        const val = parsed.value;
                         setZones(prev => prev.map(z => 
                           z.id === selectedZone.id ? { ...z, minAltitude: val } : z
                         ));
@@ -880,9 +1052,18 @@ export function GeofencingPanel() {
                     />
                   </div>
                 </div>
+                {(() => {
+                  const check = zoneAltitudes(selectedZone.minAltitude, selectedZone.maxAltitude);
+                  return check.error ? (
+                    <p role="alert" className="text-xs text-destructive" data-testid="text-altitude-error">{check.error}</p>
+                  ) : null;
+                })()}
               </CardContent>
             </Card>
           )}
+
+          <ServerGeofenceFeedCard drone={selectedDrone as any} />
+          <LostLinkCard drone={selectedDrone as any} />
 
           {/* Info card */}
           <Card className="border-emerald-500/30 bg-emerald-500/5">
@@ -890,7 +1071,7 @@ export function GeofencingPanel() {
               <div className="flex items-start gap-2">
                 <CheckCircle className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
                 <p className="text-xs text-muted-foreground">
-                  When the drone crosses a boundary, the configured action will be automatically executed.
+                  When the drone crosses a boundary, the configured action is executed automatically, provided the server geofence feed above is live. Use &quot;Upload to FC&quot; as well: the onboard fence is the primary protection.
                 </p>
               </div>
             </CardContent>

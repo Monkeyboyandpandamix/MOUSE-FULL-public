@@ -9,8 +9,14 @@ import { useState, useEffect, useRef } from "react";
 import { useTelemetry } from "@/contexts/TelemetryContext";
 import { Badge } from "@/components/ui/badge";
 import { useBME688Read } from "@/hooks/useBME688";
+import { inferCellCount, lipoPercentFromPack } from "@/lib/battery";
+import { MotorAlertBanner } from "./MotorAlertBanner";
 
 interface MotorData {
+  /** ArduPilot motor number when the flight controller reported it. */
+  motor?: number;
+  /** Output PWM, when streamed from the flight controller. */
+  pwm?: number | null;
   rpm: number;
   temp: number;
   current: number;
@@ -45,6 +51,53 @@ interface AutomationScriptRun {
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
+/** Shown instead of a value the vehicle has not reported (never a placeholder number). */
+const UNKNOWN = "—";
+
+const COMPASS_POINTS = [
+  "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+  "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+] as const;
+
+/** 16-point compass label for a heading in degrees; "—" when the heading is unknown. */
+export function compassPoint(heading: number | null | undefined): string {
+  if (typeof heading !== "number" || !Number.isFinite(heading)) return UNKNOWN;
+  const deg = ((heading % 360) + 360) % 360;
+  return COMPASS_POINTS[Math.round(deg / 22.5) % 16];
+}
+
+/**
+ * The vehicle's home (HOME_POSITION) when a telemetry row carries one, as
+ * `home: { lat, lng }` (the shape the mission download reports) or flat
+ * `homeLatitude` / `homeLongitude`. The server telemetry stream
+ * (scripts/mavlink_telemetry_stream.py) does not send it today, so the panel
+ * shows "—" for the distance to home rather than guessing a home point.
+ */
+export function readHomePosition(data: Record<string, unknown> | null | undefined): { lat: number; lng: number } | null {
+  if (!data || typeof data !== "object") return null;
+  const nested = data.home && typeof data.home === "object" ? (data.home as { lat?: unknown; lng?: unknown }) : null;
+  const lat = nested ? nested.lat : data.homeLatitude;
+  const lng = nested ? nested.lng : data.homeLongitude;
+  if (typeof lat !== "number" || typeof lng !== "number" || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  // 0,0 is what an unset HOME_POSITION (or Number(null)) looks like, not a real home.
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null;
+  return { lat, lng };
+}
+
+/** Great-circle distance in metres. */
+function distanceMeters(lat1: number, lng1: number, lat2: number, lng2: number) {
+  const R = 6371000; // Earth's radius in meters
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+            Math.sin(dLng/2) * Math.sin(dLng/2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  return R * c;
+}
+
+const droneIdOf = (v: unknown): string | null => (v == null || v === "" ? null : String(v));
+
 export function TelemetryPanel() {
   const [motorCount, setMotorCount] = useState(() => {
     const saved = localStorage.getItem('mouse_motor_count');
@@ -52,9 +105,15 @@ export function TelemetryPanel() {
   });
 
   const [motors, setMotors] = useState<MotorData[]>([]);
+  // What the flight controller reports (FRAME_CLASS / SERVOn_FUNCTION via the
+  // server's telemetry stream). It wins over the manual setting above, which
+  // only applies when no vehicle has reported a frame.
+  const [fcFrame, setFcFrame] = useState<{ motorCount: number; label: string } | null>(null);
+  const effectiveMotorCount = fcFrame?.motorCount ?? motorCount;
 
   const [attitude, setAttitude] = useState({ pitch: 0, roll: 0, yaw: 0 });
-  const [heading, setHeading] = useState(0);
+  // null until the vehicle reports a heading.
+  const [heading, setHeading] = useState<number | null>(null);
   const [sensorHealth, setSensorHealth] = useState<SensorHealth>({
     lidarRange: null,
     cpuTemp: null,
@@ -84,18 +143,28 @@ export function TelemetryPanel() {
   const [gpsStatus, setGpsStatus] = useState<"no_fix" | "2d_fix" | "3d_fix">("no_fix");
   const [gpsSatellites, setGpsSatellites] = useState(0);
   const [flightMode, setFlightMode] = useState<'idle' | 'takeoff' | 'flying' | 'landing' | 'rtl'>('idle');
-  // Default location - Burlington, NC
+  // Start point for the opt-in local simulator only (Burlington, NC, or the
+  // browser's location below). It is never shown as the drone's position.
   const [position, setPosition] = useState({ lat: 36.0957, lng: -79.4378 });
-  const [homePosition, setHomePosition] = useState({ lat: 36.0957, lng: -79.4378 });
-  
-  // Get user's actual GPS location on mount
+  // UX-2: the default/browser location is not the drone's. Until telemetry reports a
+  // position (or battery), the panel shows "--" instead of placeholder numbers.
+  const [positionReported, setPositionReported] = useState(false);
+  const [batteryReported, setBatteryReported] = useState(false);
+  const [batteryVoltageReported, setBatteryVoltageReported] = useState(false);
+  // Which drone the latest telemetry row came from (null when the row names none).
+  // Home and mission progress are only shown for that drone.
+  const [telemetryDroneId, setTelemetryDroneId] = useState<string | null>(null);
+  // The vehicle's reported home, never a local guess (see readHomePosition).
+  const [home, setHome] = useState<{ lat: number; lng: number; droneId: string | null } | null>(null);
+  // Current mission item as the flight controller reports it (server mission-progress poll).
+  const [missionProgress, setMissionProgress] = useState<{ droneId: string; index: number; count: number | null } | null>(null);
+
+  // Seed the local simulator with the browser's location (not shown as the drone's).
   useEffect(() => {
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          setPosition(loc);
-          setHomePosition(loc);
+          setPosition({ lat: pos.coords.latitude, lng: pos.coords.longitude });
         },
         () => console.log("Using default telemetry location")
       );
@@ -131,9 +200,9 @@ export function TelemetryPanel() {
       window.removeEventListener("automation-script-run" as any, handleAutomationRun);
     };
   }, []);
-  const [distToHome, setDistToHome] = useState(0);
   const lastExternalTelemetryTsRef = useRef(0);
   const batteryPercentRef = useRef(100);
+  const batteryCellsRef = useRef<number | null>(null);
   const [guidedTarget, setGuidedTarget] = useState<{ lat: number; lng: number } | null>(null);
   const [externalTelemetryLive, setExternalTelemetryLive] = useState(false);
   const externalTelemetryStaleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -145,35 +214,10 @@ export function TelemetryPanel() {
     }
   });
   
-  // Use refs to avoid stale closures
-  const positionRef = useRef(position);
-  const homePositionRef = useRef(homePosition);
-  
-  // Keep refs in sync with state
-  useEffect(() => {
-    positionRef.current = position;
-  }, [position]);
-  
-  useEffect(() => {
-    homePositionRef.current = homePosition;
-  }, [homePosition]);
-
   useEffect(() => {
     batteryPercentRef.current = batteryPercent;
   }, [batteryPercent]);
 
-  // Calculate distance between two points in meters
-  const calculateDistance = (lat1: number, lng1: number, lat2: number, lng2: number) => {
-    const R = 6371000; // Earth's radius in meters
-    const dLat = (lat2 - lat1) * Math.PI / 180;
-    const dLng = (lng2 - lng1) * Math.PI / 180;
-    const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-              Math.sin(dLng/2) * Math.sin(dLng/2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-    return R * c;
-  };
-  
   // Track drone arm state - sourced from telemetry/backend, not localStorage
   const [isArmed, setIsArmed] = useState(false);
 
@@ -191,24 +235,22 @@ export function TelemetryPanel() {
         setBatteryCurrent(0);
       }
     };
+    // Drives the opt-in local simulator only. Home is never set from here: the
+    // vehicle's home is where it armed (or a later DO_SET_HOME), which only the
+    // vehicle can report.
     const handleCommandAck = (e: CustomEvent<{ commandType?: string; command?: { type?: string; payload?: any } }>) => {
       const commandType = String(e.detail?.commandType || e.detail?.command?.type || "").trim().toLowerCase();
-      const commandPayload = e.detail?.command?.payload;
       switch (commandType) {
         case "arm":
           setFlightMode("takeoff");
-          setHomePosition({ ...positionRef.current });
           break;
         case "land":
+        case "abort": // abort switches to a recovery mode (LAND by default), it does not cut motors
           setFlightMode("landing");
           break;
         case "rtl":
           setFlightMode("rtl");
-          if (commandPayload?.target && typeof commandPayload.target.lat === "number" && typeof commandPayload.target.lng === "number") {
-            setHomePosition({ lat: commandPayload.target.lat, lng: commandPayload.target.lng });
-          }
           break;
-        case "abort":
         case "disarm":
           setFlightMode("idle");
           setAltitude(0);
@@ -236,11 +278,38 @@ export function TelemetryPanel() {
         compassStatus: typeof d.compassStatus === "string" ? d.compassStatus : prev.compassStatus,
       }));
     };
+    const frameFromDetail = (d: any) => {
+      const n = Number(d?.motorCount);
+      if (!Number.isInteger(n) || n < 1 || n > 32) return;
+      const f = d?.frame ?? d;
+      const label = [f?.frameClassName, f?.frameTypeName].filter((x: unknown) => typeof x === "string" && x).join(" ");
+      setFcFrame({ motorCount: n, label });
+    };
+    const handleAirframe = (e: CustomEvent<any>) => frameFromDetail(e.detail);
+    // Server `mission_updated` (relayed by TopBar): while a mission run is active
+    // the server reads the mission back from the flight controller and reports
+    // the item it marks current. Only used when the event names the drone, so
+    // another drone's mission is never shown as this one's.
+    const handleMissionUpdated = (e: CustomEvent<any>) => {
+      const d = e.detail || {};
+      const droneId = droneIdOf(d.droneId);
+      if (!droneId) return;
+      const index = d.currentWaypointIndex;
+      if (d.status !== "running" || !Number.isInteger(index) || index < 0) {
+        setMissionProgress((prev) => (prev?.droneId === droneId ? null : prev));
+        return;
+      }
+      const count = Number.isInteger(d.waypointCount) && d.waypointCount > index ? d.waypointCount : null;
+      setMissionProgress({ droneId, index, count });
+    };
     const handleMotorTelemetry = (e: CustomEvent<any>) => {
       const list = Array.isArray(e.detail?.motors) ? e.detail.motors : Array.isArray(e.detail) ? e.detail : null;
       if (!list) return;
+      if (e.detail?.source === "server_stream") frameFromDetail(e.detail);
       setMotors((prev) =>
         list.map((m: any, idx: number) => ({
+          motor: Number.isInteger(m?.motor) ? m.motor : undefined,
+          pwm: Number.isFinite(m?.pwm) ? m.pwm : null,
           rpm: Number.isFinite(m?.rpm) ? m.rpm : prev[idx]?.rpm ?? 0,
           temp: Number.isFinite(m?.temp) ? m.temp : prev[idx]?.temp ?? 0,
           current: Number.isFinite(m?.current) ? m.current : prev[idx]?.current ?? 0,
@@ -254,7 +323,11 @@ export function TelemetryPanel() {
     window.addEventListener('ml-nav-guidance' as any, handleNavGuidance);
     window.addEventListener('sensor-update' as any, handleSensorUpdate);
     window.addEventListener('motor-telemetry-update' as any, handleMotorTelemetry);
+    window.addEventListener('airframe-detected' as any, handleAirframe);
+    window.addEventListener('mission-updated' as any, handleMissionUpdated);
     return () => {
+      window.removeEventListener('mission-updated' as any, handleMissionUpdated);
+      window.removeEventListener('airframe-detected' as any, handleAirframe);
       window.removeEventListener('motor-count-changed' as any, handleMotorCountChange);
       window.removeEventListener('arm-state-changed' as any, handleArmStateChange);
       window.removeEventListener('command-acked' as any, handleCommandAck);
@@ -267,7 +340,7 @@ export function TelemetryPanel() {
   // Initialize motors based on motor count - all start at zero until real data arrives
   useEffect(() => {
     const newMotors: MotorData[] = [];
-    for (let i = 0; i < motorCount; i++) {
+    for (let i = 0; i < effectiveMotorCount; i++) {
       newMotors.push({
         rpm: 0,
         temp: 0,
@@ -276,7 +349,7 @@ export function TelemetryPanel() {
       });
     }
     setMotors(newMotors);
-  }, [motorCount]);
+  }, [effectiveMotorCount]);
 
   // Listen for real telemetry data from WebSocket/MAVLink via TelemetryProvider
   useEffect(() => {
@@ -294,22 +367,45 @@ export function TelemetryPanel() {
         externalTelemetryStaleTimerRef.current = null;
       }, 3000);
     }
+    const rowDroneId = droneIdOf(data.droneId);
+    setTelemetryDroneId(rowDroneId);
+    const reportedHome = readHomePosition(data);
+    if (reportedHome) setHome({ ...reportedHome, droneId: rowDroneId });
     if (data.attitude) setAttitude(data.attitude as { pitch: number; roll: number; yaw: number });
-    if (data.heading !== undefined) setHeading(data.heading as number);
+    if (typeof data.heading === "number" && Number.isFinite(data.heading)) setHeading(data.heading);
     if (data.altitude !== undefined) setAltitude(data.altitude as number);
     if (data.groundSpeed !== undefined) setGroundSpeed(data.groundSpeed as number);
-    if (data.position) setPosition(data.position as { lat: number; lng: number });
-    if (data.motors) setMotors(data.motors as MotorData[]);
-    if (typeof data.batteryPercent === "number") {
-      setBatteryPercent(clamp(data.batteryPercent, 0, 100));
-    } else if (typeof data.batteryVoltage === "number") {
-      const inferred = clamp(((data.batteryVoltage - 13.2) / (16.8 - 13.2)) * 100, 0, 100);
-      setBatteryPercent(inferred);
+    if (data.position) {
+      const p = data.position as { lat?: unknown; lng?: unknown };
+      if (typeof p.lat === "number" && typeof p.lng === "number" && Number.isFinite(p.lat) && Number.isFinite(p.lng)) {
+        setPosition({ lat: p.lat, lng: p.lng });
+        setPositionReported(true);
+      }
     }
+    if (data.motors) setMotors(data.motors as MotorData[]);
+    // MATH-B2: prefer the flight controller's percentage; otherwise estimate per
+    // cell on a LiPo curve. Cell count: telemetry > configured > inferred once.
+    if (typeof data.batteryCells === "number" && Number.isInteger(data.batteryCells)) {
+      batteryCellsRef.current = data.batteryCells;
+    }
+    if (typeof data.batteryPercent === "number" && data.batteryPercent >= 0) {
+      setBatteryPercent(clamp(data.batteryPercent, 0, 100));
+      setBatteryReported(true);
+    } else if (typeof data.batteryVoltage === "number" && data.batteryVoltage > 0) {
+      if (batteryCellsRef.current == null) {
+        const configured = Number(localStorage.getItem("mouse_battery_cells"));
+        batteryCellsRef.current = Number.isInteger(configured) && configured > 0 ? configured : inferCellCount(data.batteryVoltage);
+      }
+      const inferred = lipoPercentFromPack(data.batteryVoltage, batteryCellsRef.current);
+      if (inferred != null && Number.isFinite(inferred)) {
+        setBatteryPercent(clamp(inferred, 0, 100));
+        setBatteryReported(true);
+      }
+    }
+    // Only show a voltage that was actually reported (it used to be fabricated from the percentage).
     if (typeof data.batteryVoltage === "number") {
       setBatteryVoltage(data.batteryVoltage);
-    } else {
-      setBatteryVoltage(13.2 + (batteryPercentRef.current / 100) * (16.8 - 13.2));
+      setBatteryVoltageReported(true);
     }
     if (typeof data.batteryCurrent === "number") setBatteryCurrent(Math.max(0, data.batteryCurrent));
     if (typeof data.gpsSatellites === "number") setGpsSatellites(Math.max(0, Math.round(data.gpsSatellites)));
@@ -387,7 +483,7 @@ export function TelemetryPanel() {
       const nextBatteryVoltage = 13.2 + (nextBatteryPercent / 100) * (16.8 - 13.2);
       const yawDelta = flightMode === 'rtl' ? 1.5 : 0.2;
       const nextYaw = attitude.yaw + yawDelta;
-      const nextHeading = ((heading + yawDelta) % 360 + 360) % 360;
+      const nextHeading = (((heading ?? 0) + yawDelta) % 360 + 360) % 360;
 
       if (flightMode === 'takeoff' && nextAltitude > 8) {
         setFlightMode('flying');
@@ -482,13 +578,20 @@ export function TelemetryPanel() {
     return () => clearInterval(interval);
   }, [allowLocalTelemetryFallback, isArmed, flightMode, altitude, groundSpeed, heading, attitude, position, motors, guidedTarget, batteryPercent, gpsSatellites]);
 
-  // Update distance to home when position changes
-  useEffect(() => {
-    const dist = calculateDistance(position.lat, position.lng, homePosition.lat, homePosition.lng);
-    setDistToHome(dist);
-  }, [position, homePosition]);
-
   const [isCollapsed, setIsCollapsed] = useState(false);
+
+  // Navigation rows: a value only when the vehicle reported what it needs.
+  const headingDeg = heading == null ? null : ((Math.round(heading) % 360) + 360) % 360;
+  const homeForDrone = home && home.droneId === telemetryDroneId ? home : null;
+  const distToHome =
+    homeForDrone && positionReported
+      ? distanceMeters(position.lat, position.lng, homeForDrone.lat, homeForDrone.lng)
+      : null;
+  const distToHomeWhyUnknown = !homeForDrone
+    ? "Home position not reported by the vehicle"
+    : "Vehicle position not reported";
+  const missionForDrone =
+    missionProgress && telemetryDroneId != null && missionProgress.droneId === telemetryDroneId ? missionProgress : null;
 
   if (isCollapsed) {
     return (
@@ -508,7 +611,7 @@ export function TelemetryPanel() {
   }
 
   return (
-    <Card className="w-56 sm:w-64 lg:w-80 h-full border-l border-border rounded-none bg-card/80 backdrop-blur-md overflow-hidden flex flex-col">
+    <Card role="complementary" aria-label="Telemetry" className="w-56 sm:w-64 lg:w-80 h-full border-l border-border rounded-none bg-card/80 backdrop-blur-md overflow-hidden flex flex-col">
       <CardHeader className="pb-2 shrink-0">
         <CardTitle className="text-xs sm:text-sm font-mono text-muted-foreground uppercase tracking-widest flex items-center justify-between gap-2">
           <span className="flex items-center gap-2">
@@ -536,6 +639,7 @@ export function TelemetryPanel() {
         </CardTitle>
       </CardHeader>
       <CardContent className="flex-1 overflow-hidden p-0">
+        <MotorAlertBanner />
         <Tabs defaultValue="flight" className="h-full flex flex-col">
           <TabsList className="grid w-full grid-cols-3 mx-4">
             <TabsTrigger value="flight" className="text-xs">Flight</TabsTrigger>
@@ -556,7 +660,7 @@ export function TelemetryPanel() {
                 <p className="text-[10px] text-muted-foreground mt-6">ATTITUDE</p>
               </div>
               <div className="text-center">
-                <GyroscopeIndicator yaw={attitude.yaw} heading={heading} size={100} />
+                <GyroscopeIndicator yaw={attitude.yaw} heading={heading ?? 0} size={100} />
                 <p className="text-[10px] text-muted-foreground mt-6">HEADING</p>
               </div>
             </div>
@@ -570,14 +674,14 @@ export function TelemetryPanel() {
                 <div className="text-2xl font-mono font-bold text-primary flex items-baseline gap-1">
                   {altitude.toFixed(1)} <span className="text-sm text-muted-foreground">m</span>
                 </div>
-                <Progress value={Math.min((altitude / 100) * 100, 100)} className="h-1 bg-muted" />
+                <Progress aria-label="Altitude (scale 0-100 m)" value={Math.min((altitude / 100) * 100, 100)} className="h-1 bg-muted" />
               </div>
               <div className="space-y-1">
                 <span className="text-xs text-muted-foreground uppercase">Ground Speed</span>
                 <div className="text-2xl font-mono font-bold text-primary flex items-baseline gap-1">
                   {groundSpeed.toFixed(1)} <span className="text-sm text-muted-foreground">m/s</span>
                 </div>
-                <Progress value={Math.min((groundSpeed / 20) * 100, 100)} className="h-1 bg-muted" />
+                <Progress aria-label="Ground speed (scale 0-20 m/s)" value={Math.min((groundSpeed / 20) * 100, 100)} className="h-1 bg-muted" />
               </div>
             </div>
 
@@ -586,11 +690,16 @@ export function TelemetryPanel() {
             <div className="space-y-1">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground uppercase">Battery</span>
-                <span className={batteryPercent <= 20 ? "font-mono text-red-500" : "font-mono text-emerald-500"}>
-                  {batteryPercent.toFixed(0)}% ({batteryVoltage.toFixed(1)}V)
+                <span
+                  data-testid="text-battery"
+                  className={!batteryReported ? "font-mono text-muted-foreground" : batteryPercent <= 20 ? "font-mono text-red-500" : "font-mono text-emerald-500"}
+                  aria-label={batteryReported ? undefined : "Battery not reported"}
+                >
+                  {batteryReported ? `${batteryPercent.toFixed(0)}%` : "--"}
+                  {batteryVoltageReported ? ` (${batteryVoltage.toFixed(1)}V)` : ""}
                 </span>
               </div>
-              <Progress value={batteryPercent} className="h-1 bg-muted" />
+              <Progress aria-label="Battery" value={batteryReported ? batteryPercent : 0} className="h-1 bg-muted" />
             </div>
 
             <Separator />
@@ -619,15 +728,39 @@ export function TelemetryPanel() {
                 <span className="text-xs text-muted-foreground uppercase flex items-center gap-1">
                   <Navigation className="h-3 w-3" /> Heading
                 </span>
-                <span className="font-mono text-primary">NW {heading.toFixed(0)}°</span>
+                <span
+                  data-testid="text-heading"
+                  className={headingDeg == null ? "font-mono text-muted-foreground" : "font-mono text-primary"}
+                  title={headingDeg == null ? "Heading not reported by the vehicle" : undefined}
+                >
+                  {headingDeg == null ? UNKNOWN : `${compassPoint(headingDeg)} ${headingDeg}°`}
+                </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground uppercase">Dist. to Home</span>
-                <span className="font-mono text-foreground">{Math.round(distToHome)}m</span>
+                <span
+                  data-testid="text-dist-home"
+                  className={distToHome == null ? "font-mono text-muted-foreground" : "font-mono text-foreground"}
+                  title={distToHome == null ? distToHomeWhyUnknown : "Distance from the home position the vehicle reported"}
+                >
+                  {distToHome == null ? UNKNOWN : `${Math.round(distToHome)}m`}
+                </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground uppercase">Next Waypoint</span>
-                <span className="font-mono text-muted-foreground">---</span>
+                <span
+                  data-testid="text-next-waypoint"
+                  className={missionForDrone ? "font-mono text-foreground" : "font-mono text-muted-foreground"}
+                  title={
+                    missionForDrone
+                      ? "Mission item the flight controller reports as current"
+                      : "Current mission item not reported for this vehicle"
+                  }
+                >
+                  {missionForDrone
+                    ? `#${missionForDrone.index + 1}${missionForDrone.count != null ? ` of ${missionForDrone.count}` : ""}`
+                    : UNKNOWN}
+                </span>
               </div>
             </div>
 
@@ -671,11 +804,11 @@ export function TelemetryPanel() {
               <div className="space-y-1 font-mono text-xs">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Lat:</span>
-                  <span className="text-foreground">{position.lat.toFixed(6)}°</span>
+                  <span className="text-foreground" data-testid="text-position-lat">{positionReported ? `${position.lat.toFixed(6)}°` : "--"}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Lon:</span>
-                  <span className="text-foreground">{position.lng.toFixed(6)}°</span>
+                  <span className="text-foreground" data-testid="text-position-lng">{positionReported ? `${position.lng.toFixed(6)}°` : "--"}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">GPS Fix:</span>
@@ -694,7 +827,9 @@ export function TelemetryPanel() {
           <TabsContent value="motors" className="flex-1 overflow-y-auto px-4 mt-2 space-y-4">
             <div className="flex items-center justify-between mb-2">
               <Badge variant="outline" className="text-primary border-primary/30">
-                {motorCount} Motors Configured
+                {fcFrame
+                  ? `${fcFrame.motorCount} Motors (flight controller${fcFrame.label ? `: ${fcFrame.label}` : ""})`
+                  : `${motorCount} Motors Configured`}
               </Badge>
             </div>
 
@@ -707,7 +842,8 @@ export function TelemetryPanel() {
                 <div key={idx} className="space-y-1" data-testid={`motor-rpm-${idx + 1}`}>
                   <div className="flex justify-between text-xs">
                     <span className="text-muted-foreground flex items-center gap-1">
-                      Motor {idx + 1}
+                      Motor {motor.motor ?? idx + 1}
+                      {typeof motor.pwm === "number" && <span className="font-mono text-[10px]">{motor.pwm}us</span>}
                       {motor.status === 'warning' && <AlertTriangle className="h-3 w-3 text-amber-500" />}
                       {motor.status === 'error' && <AlertTriangle className="h-3 w-3 text-red-500" />}
                     </span>

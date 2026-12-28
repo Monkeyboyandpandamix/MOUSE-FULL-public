@@ -1,272 +1,675 @@
 # MOUSE-FULL-public File List
 
-| Path | Modified | Size | Kind |
-|---|---|---:|---|
-| CNC Router/Mos thesis frame - updated 2.crv | May  4, 2026 | 838656 bytes | Document |
-| CNC Router/Mos thesis frame - updated 2_Summary.html | May  4, 2026 | 188013 bytes | HTML document |
-| CNC Router/Mos thesis frame - updated.crvt | May  4, 2026 | 839168 bytes | Document |
-| CNC Router/Screenshot 2026-04-26 220457.png | May  4, 2026 | 99914 bytes | PNG image |
-| CNC Router/Screenshot 2026-04-26 220521.png | May  4, 2026 | 269264 bytes | PNG image |
-| CNC Router/Screenshot 2026-04-26 220608.png | May  4, 2026 | 40493 bytes | PNG image |
-| CNC Router/Screenshot 2026-04-26 220630.png | May  4, 2026 | 37215 bytes | PNG image |
-| CNC Router/Screenshot 2026-04-26 220702.png | May  4, 2026 | 84785 bytes | PNG image |
-| CNC Router/Screenshot 2026-04-26 220800.png | May  4, 2026 | 515024 bytes | PNG image |
-| CNC Router/Screenshot 2026-04-26 220851.png | May  4, 2026 | 513912 bytes | PNG image |
-| CNC Router/Screenshot 2026-04-26 220918.png | May  4, 2026 | 91267 bytes | PNG image |
-| Drone Brace.stl | May  4, 2026 | 53384 bytes | Standard Tesselated Geometry File Format |
-| MOUSE2-public-release/.DS_Store | Mar 18, 2026 | 14340 bytes | Document |
-| MOUSE2-public-release/.env.example | Apr  5, 2026 | 4077 bytes | Document |
-| MOUSE2-public-release/.gitattributes | Mar 15, 2026 | 92 bytes | Document |
-| MOUSE2-public-release/.gitignore | Apr  5, 2026 | 228 bytes | Document |
-| MOUSE2-public-release/.replit | Mar 15, 2026 | 959 bytes | Document |
-| MOUSE2-public-release/AUDIT_REPORT.md | Mar 19, 2026 | 94230 bytes | Markdown Document |
-| MOUSE2-public-release/AUDIT_REPORT_PRODUCTION.md | Mar 18, 2026 | 9406 bytes | Markdown Document |
-| MOUSE2-public-release/FILE_LIST.txt | Mar 18, 2026 | 7833 bytes | Plain Text Document |
-| MOUSE2-public-release/FIREBASE_SETUP.md | Apr  5, 2026 | 1617 bytes | Markdown Document |
-| MOUSE2-public-release/README.md | Apr  5, 2026 | 49541 bytes | Markdown Document |
-| MOUSE2-public-release/WEB_DEPLOY.md | Apr  5, 2026 | 1506 bytes | Markdown Document |
-| MOUSE2-public-release/attached_assets/.DS_Store | Apr  5, 2026 | 6148 bytes | Document |
-| MOUSE2-public-release/attached_assets/generated_images/aerial_drone_view_of_a_suburban_street_with_overlaid_bounding_boxes.png | Mar 15, 2026 | 2140528 bytes | PNG image |
-| MOUSE2-public-release/attached_assets/generated_images/fpv_drone_view_forward_facing_with_horizon.png | Mar 15, 2026 | 1626309 bytes | PNG image |
-| MOUSE2-public-release/build-electron.sh | Mar  1, 2026 | 1921 bytes | Shell Script |
-| MOUSE2-public-release/client/index.html | Mar 18, 2026 | 2582 bytes | HTML document |
-| MOUSE2-public-release/client/public/airspace/FAA_UAS_FacilityMap_Data.geojson | Mar 15, 2026 | 134 bytes | GeoJSON File |
-| MOUSE2-public-release/client/public/airspace/National_Security_UAS_Flight_Restrictions.geojson | Mar 14, 2026 | 48516424 bytes | GeoJSON File |
-| MOUSE2-public-release/client/public/airspace/Part_Time_National_Security_UAS_Flight_Restrictions.geojson | Mar 14, 2026 | 70265 bytes | GeoJSON File |
-| MOUSE2-public-release/client/public/airspace/Pending_National_Security_UAS_Flight_Restrictions.geojson | Mar 14, 2026 | 432331 bytes | GeoJSON File |
-| MOUSE2-public-release/client/public/favicon.png | Mar 15, 2026 | 918756 bytes | PNG image |
-| MOUSE2-public-release/client/public/icon-192.png | Mar 15, 2026 | 47265 bytes | PNG image |
-| MOUSE2-public-release/client/public/icon-512.png | Mar 15, 2026 | 246334 bytes | PNG image |
-| MOUSE2-public-release/client/public/logo-transparent.png | Mar 15, 2026 | 918756 bytes | PNG image |
-| MOUSE2-public-release/client/public/manifest.json | Mar 15, 2026 | 645 bytes | JSON Document |
-| MOUSE2-public-release/client/public/opengraph.jpg | Mar  1, 2026 | 26315 bytes | JPEG image |
-| MOUSE2-public-release/client/public/opengraph.png | Mar 15, 2026 | 718984 bytes | PNG image |
-| MOUSE2-public-release/client/src/App.tsx | May  4, 2026 | 6525 bytes | React source code |
-| MOUSE2-public-release/client/src/components/audio/GlobalAudioReceiver.tsx | May  4, 2026 | 19240 bytes | React source code |
-| MOUSE2-public-release/client/src/components/controls/AutoStabilizationController.tsx | Mar 19, 2026 | 9966 bytes | React source code |
-| MOUSE2-public-release/client/src/components/controls/ControlDeck.tsx | May  4, 2026 | 34040 bytes | React source code |
-| MOUSE2-public-release/client/src/components/controls/EmergencyProtocolController.tsx | Mar 19, 2026 | 4932 bytes | React source code |
-| MOUSE2-public-release/client/src/components/controls/GamepadMappingDialog.tsx | May  4, 2026 | 11627 bytes | React source code |
-| MOUSE2-public-release/client/src/components/controls/MLStabilizationEngine.tsx | Mar 20, 2026 | 42277 bytes | React source code |
-| MOUSE2-public-release/client/src/components/controls/SensorAnomalyMonitor.tsx | May  4, 2026 | 4588 bytes | React source code |
-| MOUSE2-public-release/client/src/components/controls/StabilizationActuatorBridge.tsx | Mar 18, 2026 | 3953 bytes | React source code |
-| MOUSE2-public-release/client/src/components/layout/DeviceContextBanner.tsx | Mar 15, 2026 | 4749 bytes | React source code |
-| MOUSE2-public-release/client/src/components/layout/Sidebar.tsx | Mar 15, 2026 | 6105 bytes | React source code |
-| MOUSE2-public-release/client/src/components/layout/TopBar.tsx | May  4, 2026 | 47358 bytes | React source code |
-| MOUSE2-public-release/client/src/components/map/MapErrorBoundary.tsx | Mar 15, 2026 | 1009 bytes | React source code |
-| MOUSE2-public-release/client/src/components/map/MapInterface.tsx | Mar 18, 2026 | 38969 bytes | React source code |
-| MOUSE2-public-release/client/src/components/map/MissionMap.tsx | Mar 15, 2026 | 8729 bytes | React source code |
-| MOUSE2-public-release/client/src/components/map/NoFlyZoneLegend.tsx | Mar 14, 2026 | 567 bytes | React source code |
-| MOUSE2-public-release/client/src/components/map/NoFlyZoneOverlay.tsx | Mar 14, 2026 | 1638 bytes | React source code |
-| MOUSE2-public-release/client/src/components/map/RegulatoryGeoJsonOverlay.tsx | May  4, 2026 | 15770 bytes | React source code |
-| MOUSE2-public-release/client/src/components/navigation/GpsDeniedNavigationController.tsx | Mar 15, 2026 | 11092 bytes | React source code |
-| MOUSE2-public-release/client/src/components/navigation/MLNavigationEngine.tsx | Mar 15, 2026 | 26185 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/AutomationPanel.tsx | May  4, 2026 | 23949 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/BME688Panel.tsx | Mar 15, 2026 | 14573 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/CalibrationPanel.tsx | May  4, 2026 | 9177 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/DroneSelectionPanel.tsx | Mar 18, 2026 | 32112 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/FlightControllerParamsPanel.tsx | May  4, 2026 | 15108 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/FlightLogbookPanel.tsx | Mar 15, 2026 | 40429 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/FlightLogsPanel.tsx | May  4, 2026 | 59713 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/FlightModeMappingPanel.tsx | May  4, 2026 | 6355 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/FlightPathOptimizerPanel.tsx | Mar 18, 2026 | 45588 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/GUIConfigPanel.tsx | Mar 14, 2026 | 28147 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/GeofencingPanel.tsx | May  4, 2026 | 34795 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/GpsDeniedNavPanel.tsx | Apr 30, 2026 | 23866 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/MavlinkToolsPanel.tsx | May  4, 2026 | 22016 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/MissionPlannerParityPanel.tsx | Mar 18, 2026 | 5160 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/MissionPlanningPanel.tsx | May  4, 2026 | 99487 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/PluginToolchainPanel.tsx | Mar 14, 2026 | 10903 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/RtkNtripPanel.tsx | May  4, 2026 | 15564 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/SettingsPanel.tsx | May  4, 2026 | 218330 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/SpeakerPanel.tsx | May  4, 2026 | 46762 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/StabilizationPanel.tsx | May  4, 2026 | 40709 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/SwarmOpsPanel.tsx | May  4, 2026 | 33362 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/TerminalCommandsPanel.tsx | May  4, 2026 | 52254 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/TrackingPanel.tsx | May  4, 2026 | 60477 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/UserAccessPanel.tsx | May  4, 2026 | 54129 bytes | React source code |
-| MOUSE2-public-release/client/src/components/panels/VehicleSetupPanel.tsx | May  4, 2026 | 14516 bytes | React source code |
-| MOUSE2-public-release/client/src/components/shared/FcConnectionBadge.tsx | May  4, 2026 | 2899 bytes | React source code |
-| MOUSE2-public-release/client/src/components/telemetry/AttitudeIndicator.tsx | Mar  1, 2026 | 4018 bytes | React source code |
-| MOUSE2-public-release/client/src/components/telemetry/GyroscopeIndicator.tsx | Mar  1, 2026 | 3685 bytes | React source code |
-| MOUSE2-public-release/client/src/components/telemetry/TelemetryPanel.tsx | Mar 18, 2026 | 39816 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/accordion.tsx | Mar  1, 2026 | 2001 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/alert-dialog.tsx | Mar  1, 2026 | 4419 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/alert.tsx | Mar  1, 2026 | 1598 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/aspect-ratio.tsx | Mar  1, 2026 | 140 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/avatar.tsx | Mar  1, 2026 | 1419 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/badge.tsx | Mar  1, 2026 | 1522 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/breadcrumb.tsx | Mar  1, 2026 | 2712 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/button-group.tsx | Mar  1, 2026 | 2209 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/button.tsx | Mar  1, 2026 | 2356 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/calendar.tsx | Mar  1, 2026 | 7569 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/card.tsx | Mar  1, 2026 | 1828 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/carousel.tsx | Mar  1, 2026 | 6210 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/chart.tsx | Mar  1, 2026 | 10763 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/checkbox.tsx | Mar  1, 2026 | 1031 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/collapsible.tsx | Mar  1, 2026 | 329 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/command.tsx | Mar  1, 2026 | 4887 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/context-menu.tsx | Mar  1, 2026 | 7406 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/dialog.tsx | Mar  1, 2026 | 3835 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/drawer.tsx | Mar  1, 2026 | 3007 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/dropdown-menu.tsx | Mar  1, 2026 | 7606 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/empty.tsx | Mar  1, 2026 | 2396 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/field.tsx | Mar  1, 2026 | 6044 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/form.tsx | Mar  1, 2026 | 4175 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/hover-card.tsx | Mar  1, 2026 | 1237 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/input-group.tsx | Mar  1, 2026 | 4971 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/input-otp.tsx | Mar  1, 2026 | 2143 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/input.tsx | Mar  1, 2026 | 768 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/item.tsx | Mar  1, 2026 | 4494 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/kbd.tsx | Mar  1, 2026 | 862 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/label.tsx | Mar  1, 2026 | 724 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/menubar.tsx | Mar  1, 2026 | 8608 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/navigation-menu.tsx | Mar  1, 2026 | 5124 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/pagination.tsx | Mar  1, 2026 | 2751 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/popover.tsx | Mar  1, 2026 | 1342 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/progress.tsx | Mar  1, 2026 | 792 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/radio-group.tsx | Mar  1, 2026 | 1410 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/resizable.tsx | Mar  1, 2026 | 1723 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/scroll-area.tsx | Mar  1, 2026 | 1642 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/select.tsx | Mar  1, 2026 | 5745 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/separator.tsx | Mar  1, 2026 | 756 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/sheet.tsx | Mar  1, 2026 | 4280 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/sidebar.tsx | Mar  1, 2026 | 21846 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/skeleton.tsx | Mar  1, 2026 | 266 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/slider.tsx | Mar  1, 2026 | 1037 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/sonner.tsx | Mar  1, 2026 | 894 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/spinner.tsx | Mar  1, 2026 | 331 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/switch.tsx | Mar  1, 2026 | 1148 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/table.tsx | Mar  1, 2026 | 2859 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/tabs.tsx | Mar  1, 2026 | 1877 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/textarea.tsx | Mar  1, 2026 | 649 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/toast.tsx | Mar  1, 2026 | 4845 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/toaster.tsx | Mar  1, 2026 | 772 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/toggle-group.tsx | Mar  1, 2026 | 1753 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/toggle.tsx | Mar  1, 2026 | 1486 bytes | React source code |
-| MOUSE2-public-release/client/src/components/ui/tooltip.tsx | Mar  1, 2026 | 1267 bytes | React source code |
-| MOUSE2-public-release/client/src/components/video/ARHudOverlay.tsx | Mar 15, 2026 | 17835 bytes | React source code |
-| MOUSE2-public-release/client/src/components/video/VideoFeed.tsx | May  4, 2026 | 91109 bytes | React source code |
-| MOUSE2-public-release/client/src/contexts/AppStateContext.tsx | May  4, 2026 | 4602 bytes | React source code |
-| MOUSE2-public-release/client/src/contexts/TelemetryContext.tsx | Mar 18, 2026 | 1555 bytes | React source code |
-| MOUSE2-public-release/client/src/hooks/use-mobile.tsx | Mar  1, 2026 | 565 bytes | React source code |
-| MOUSE2-public-release/client/src/hooks/use-toast.ts | Mar  1, 2026 | 3895 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/hooks/useAppConfig.ts | May  4, 2026 | 5551 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/hooks/useBME688.ts | Mar 15, 2026 | 1112 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/hooks/useDeviceContext.ts | Mar 15, 2026 | 7023 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/hooks/useNoFlyZones.ts | Mar 14, 2026 | 3408 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/hooks/useObjectDetection.ts | May  4, 2026 | 5197 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/hooks/useOperatorPreferences.ts | May  4, 2026 | 1626 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/hooks/usePermissions.ts | Mar 18, 2026 | 2309 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/index.css | Mar  1, 2026 | 4967 bytes | CSS style sheet |
-| MOUSE2-public-release/client/src/lib/api.ts | May  4, 2026 | 6030 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/apiErrors.ts | Mar 15, 2026 | 382 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/ardupilotParams.ts | Mar 14, 2026 | 4220 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/centralConfig.ts | May  4, 2026 | 4855 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/clientState.ts | Mar 18, 2026 | 2771 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/commandService.ts | Mar 18, 2026 | 1747 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/fcSync.ts | May  4, 2026 | 3762 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/firebase.ts | May  4, 2026 | 4878 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/logErr.ts | Mar 15, 2026 | 222 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/noFlyZones.ts | Mar 14, 2026 | 8362 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/operationsLog.ts | Mar  1, 2026 | 3635 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/platform.ts | Mar  1, 2026 | 3294 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/queryClient.ts | Mar 15, 2026 | 2275 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/lib/utils.ts | Mar  1, 2026 | 166 bytes | TypeScript file |
-| MOUSE2-public-release/client/src/main.tsx | Mar 18, 2026 | 3819 bytes | React source code |
-| MOUSE2-public-release/client/src/pages/home.tsx | May  4, 2026 | 37392 bytes | React source code |
-| MOUSE2-public-release/client/src/pages/not-found.tsx | Mar  1, 2026 | 711 bytes | React source code |
-| MOUSE2-public-release/components.json | Mar  1, 2026 | 451 bytes | JSON Document |
-| MOUSE2-public-release/docs/OPEN_SOURCE_SETUP.md | Apr  5, 2026 | 1989 bytes | Markdown Document |
-| MOUSE2-public-release/electron-builder.config.js | Mar 15, 2026 | 1516 bytes | JavaScript script |
-| MOUSE2-public-release/electron/icon.png | Mar 15, 2026 | 718984 bytes | PNG image |
-| MOUSE2-public-release/electron/icon.svg | Mar  1, 2026 | 1516 bytes | SVG Image |
-| MOUSE2-public-release/electron/logo-white.png | Mar 15, 2026 | 718984 bytes | PNG image |
-| MOUSE2-public-release/electron/main.cjs | Mar 15, 2026 | 7313 bytes | Javascript file |
-| MOUSE2-public-release/electron/preload.cjs | Mar  1, 2026 | 1532 bytes | Javascript file |
-| MOUSE2-public-release/electron/splash.html | Mar 15, 2026 | 2185 bytes | HTML document |
-| MOUSE2-public-release/firebase.json | Mar 15, 2026 | 241 bytes | JSON Document |
-| MOUSE2-public-release/package-lock.json | May  4, 2026 | 534132 bytes | JSON Document |
-| MOUSE2-public-release/package.json | May  4, 2026 | 4352 bytes | JSON Document |
-| MOUSE2-public-release/plugins/sample-tools/plugin.json | Mar 18, 2026 | 416 bytes | JSON Document |
-| MOUSE2-public-release/plugins/sample-tools/tools/list_data_dir.sh | Mar 18, 2026 | 165 bytes | Shell Script |
-| MOUSE2-public-release/plugins/sample-tools/tools/system_health.sh | Mar 14, 2026 | 580 bytes | Shell Script |
-| MOUSE2-public-release/postcss.config.js | Mar  1, 2026 | 80 bytes | JavaScript script |
-| MOUSE2-public-release/replit.md | May  4, 2026 | 7521 bytes | Markdown Document |
-| MOUSE2-public-release/requirements.txt | Mar 15, 2026 | 570 bytes | Plain Text Document |
-| MOUSE2-public-release/script/build.ts | Mar  1, 2026 | 1417 bytes | TypeScript file |
-| MOUSE2-public-release/scripts/bme688_monitor.py | Mar  1, 2026 | 10475 bytes | Python Script |
-| MOUSE2-public-release/scripts/build-standalone.ps1 | Mar  1, 2026 | 5337 bytes | Powershell script |
-| MOUSE2-public-release/scripts/build-standalone.sh | Mar  1, 2026 | 11786 bytes | Shell Script |
-| MOUSE2-public-release/scripts/mavlink_calibration.py | Mar 14, 2026 | 5101 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_dataflash.py | Mar 14, 2026 | 8384 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_fence.py | Mar 14, 2026 | 5814 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_firmware.py | Mar 14, 2026 | 3661 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_geotag.py | Mar 14, 2026 | 8429 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_inspector.py | Mar 14, 2026 | 7689 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_mission.py | Mar 15, 2026 | 16078 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_params.py | Mar 14, 2026 | 7949 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_rally.py | Mar 14, 2026 | 5004 bytes | Python Script |
-| MOUSE2-public-release/scripts/mavlink_vehicle_control.py | Mar 15, 2026 | 6766 bytes | Python Script |
-| MOUSE2-public-release/scripts/runtime_bootstrap.py | Mar 14, 2026 | 1653 bytes | Python Script |
-| MOUSE2-public-release/scripts/servo_control.py | Mar  1, 2026 | 6359 bytes | Python Script |
-| MOUSE2-public-release/scripts/setup-gpio-access.sh | Mar  1, 2026 | 2725 bytes | Shell Script |
-| MOUSE2-public-release/server/authStore.ts | May  4, 2026 | 14689 bytes | TypeScript file |
-| MOUSE2-public-release/server/cloudRetryQueue.ts | Mar 15, 2026 | 4314 bytes | TypeScript file |
-| MOUSE2-public-release/server/cloudSync.ts | May  4, 2026 | 5879 bytes | TypeScript file |
-| MOUSE2-public-release/server/commandService.ts | Mar 15, 2026 | 3651 bytes | TypeScript file |
-| MOUSE2-public-release/server/db/client.ts | Mar 18, 2026 | 558 bytes | TypeScript file |
-| MOUSE2-public-release/server/db/migrate.ts | Mar 18, 2026 | 1146 bytes | TypeScript file |
-| MOUSE2-public-release/server/db/migrations/001_initial.sql | Mar 18, 2026 | 8987 bytes | SQL File |
-| MOUSE2-public-release/server/db/migrations/002_mission_automation_runs.sql | Mar 18, 2026 | 1012 bytes | SQL File |
-| MOUSE2-public-release/server/db/migrations/003_audio_session_extras.sql | Mar 18, 2026 | 377 bytes | SQL File |
-| MOUSE2-public-release/server/db/migrations/004_automation_recipes_description.sql | Mar 18, 2026 | 183 bytes | SQL File |
-| MOUSE2-public-release/server/db/migrations/005_terminal_command_presets.sql | Mar 18, 2026 | 200 bytes | SQL File |
-| MOUSE2-public-release/server/db/migrations/006_mapping_3d_persistence.sql | Mar 19, 2026 | 810 bytes | SQL File |
-| MOUSE2-public-release/server/firebaseAdmin.ts | Mar 15, 2026 | 4081 bytes | TypeScript file |
-| MOUSE2-public-release/server/flightDynamics.ts | Mar 15, 2026 | 40887 bytes | TypeScript file |
-| MOUSE2-public-release/server/googleAuth.ts | Mar 15, 2026 | 15186 bytes | TypeScript file |
-| MOUSE2-public-release/server/googleDrive.ts | Mar  1, 2026 | 5827 bytes | TypeScript file |
-| MOUSE2-public-release/server/googleSheets.ts | Mar  1, 2026 | 8471 bytes | TypeScript file |
-| MOUSE2-public-release/server/index.ts | May  4, 2026 | 7997 bytes | TypeScript file |
-| MOUSE2-public-release/server/offlineSyncIdempotency.ts | Mar 15, 2026 | 2495 bytes | TypeScript file |
-| MOUSE2-public-release/server/pluginToolRunner.ts | Mar 15, 2026 | 3295 bytes | TypeScript file |
-| MOUSE2-public-release/server/rateLimit.ts | Mar 18, 2026 | 2292 bytes | TypeScript file |
-| MOUSE2-public-release/server/routes.ts | May  4, 2026 | 385981 bytes | TypeScript file |
-| MOUSE2-public-release/server/routes/debug.ts | Mar 18, 2026 | 357 bytes | TypeScript file |
-| MOUSE2-public-release/server/routes/middleware.ts | May  4, 2026 | 8467 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/AudioSessionService.ts | Mar 18, 2026 | 3610 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/AutomationService.ts | May  4, 2026 | 10174 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/FCStateService.ts | Mar 18, 2026 | 2710 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/Mapping3DService.ts | Mar 18, 2026 | 8412 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/MissionExecutionService.ts | Mar 18, 2026 | 5013 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/OperatorPreferenceService.ts | Mar 18, 2026 | 3220 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/TerminalCommandPresetService.ts | Mar 18, 2026 | 1510 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/appConfigService.ts | May  4, 2026 | 7324 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/geofenceEnforcer.ts | May  4, 2026 | 9421 bytes | TypeScript file |
-| MOUSE2-public-release/server/services/index.ts | Mar 18, 2026 | 1443 bytes | TypeScript file |
-| MOUSE2-public-release/server/sessionStore.ts | Mar 15, 2026 | 6720 bytes | TypeScript file |
-| MOUSE2-public-release/server/static.ts | Mar  1, 2026 | 1037 bytes | TypeScript file |
-| MOUSE2-public-release/server/storage.ts | May  4, 2026 | 35404 bytes | TypeScript file |
-| MOUSE2-public-release/server/storage/dbStorage.ts | May  4, 2026 | 43014 bytes | TypeScript file |
-| MOUSE2-public-release/server/storage/types.ts | May  4, 2026 | 4068 bytes | TypeScript file |
-| MOUSE2-public-release/server/vite.ts | Mar  1, 2026 | 1534 bytes | TypeScript file |
-| MOUSE2-public-release/shared/appConfig.ts | May  4, 2026 | 9454 bytes | TypeScript file |
-| MOUSE2-public-release/shared/gamepadMapping.ts | May  4, 2026 | 8092 bytes | TypeScript file |
-| MOUSE2-public-release/shared/hardcodedFirebaseConfig.ts | Mar 15, 2026 | 2369 bytes | TypeScript file |
-| MOUSE2-public-release/shared/permissions.ts | Mar 18, 2026 | 3037 bytes | TypeScript file |
-| MOUSE2-public-release/shared/schema.ts | Mar 18, 2026 | 15729 bytes | TypeScript file |
-| MOUSE2-public-release/start-electron.bat | Mar  1, 2026 | 1178 bytes | Windows command script |
-| MOUSE2-public-release/start-electron.sh | Mar  1, 2026 | 1111 bytes | Shell Script |
-| MOUSE2-public-release/start-linux.sh | Mar  1, 2026 | 4072 bytes | Shell Script |
-| MOUSE2-public-release/start-macos.sh | Mar  1, 2026 | 2942 bytes | Shell Script |
-| MOUSE2-public-release/start-pi-onboard.sh | Mar  1, 2026 | 3585 bytes | Shell Script |
-| MOUSE2-public-release/start-windows.bat | Mar  1, 2026 | 3734 bytes | Windows command script |
-| MOUSE2-public-release/tests/critical/authStore.test.ts | May  4, 2026 | 782 bytes | TypeScript file |
-| MOUSE2-public-release/tests/critical/commandService.test.ts | Mar 15, 2026 | 1858 bytes | TypeScript file |
-| MOUSE2-public-release/tests/critical/offlineSyncIdempotency.test.ts | Mar 15, 2026 | 879 bytes | TypeScript file |
-| MOUSE2-public-release/tests/critical/pluginToolRunner.test.ts | Mar 15, 2026 | 2039 bytes | TypeScript file |
-| MOUSE2-public-release/tsconfig.json | Mar  1, 2026 | 657 bytes | JSON Document |
-| MOUSE2-public-release/vite-plugin-meta-images.ts | Mar  1, 2026 | 2333 bytes | TypeScript file |
-| MOUSE2-public-release/vite.config.ts | Mar 15, 2026 | 1976 bytes | TypeScript file |
-| MOUSE_FULL_PUBLIC_FILE_LIST.txt | May  4, 2026 | 59 bytes | File |
+669 files, updated 2026-12-27.
+
+| Path | Size (bytes) |
+|---|---:|
+| CNC Router/Mos thesis frame - updated 2.crv | 838656 |
+| CNC Router/Mos thesis frame - updated 2_Summary.html | 188013 |
+| CNC Router/Mos thesis frame - updated.crvt | 839168 |
+| CNC Router/Screenshot 2026-04-26 220457.png | 99914 |
+| CNC Router/Screenshot 2026-04-26 220521.png | 269264 |
+| CNC Router/Screenshot 2026-04-26 220608.png | 40493 |
+| CNC Router/Screenshot 2026-04-26 220630.png | 37215 |
+| CNC Router/Screenshot 2026-04-26 220702.png | 84785 |
+| CNC Router/Screenshot 2026-04-26 220800.png | 515024 |
+| CNC Router/Screenshot 2026-04-26 220851.png | 513912 |
+| CNC Router/Screenshot 2026-04-26 220918.png | 91267 |
+| Drone Brace.stl | 53384 |
+| MOUSE2-public-release/.env.example | 10339 |
+| MOUSE2-public-release/.gitignore | 655 |
+| MOUSE2-public-release/.nvmrc | 3 |
+| MOUSE2-public-release/.replit | 971 |
+| MOUSE2-public-release/AUDIT_PROGRESS.md | 116087 |
+| MOUSE2-public-release/CHANGELOG.md | 68985 |
+| MOUSE2-public-release/CONTRIBUTING.md | 4819 |
+| MOUSE2-public-release/FIREBASE_SETUP.md | 1617 |
+| MOUSE2-public-release/README.md | 52338 |
+| MOUSE2-public-release/WEB_DEPLOY.md | 1370 |
+| MOUSE2-public-release/attached_assets/generated_images/aerial_drone_view_of_a_suburban_street_with_overlaid_bounding_boxes.png | 2140528 |
+| MOUSE2-public-release/attached_assets/generated_images/fpv_drone_view_forward_facing_with_horizon.png | 1626309 |
+| MOUSE2-public-release/build-electron.sh | 2025 |
+| MOUSE2-public-release/client/index.html | 2540 |
+| MOUSE2-public-release/client/public/airspace/National_Security_UAS_Flight_Restrictions.geojson | 48516424 |
+| MOUSE2-public-release/client/public/airspace/Part_Time_National_Security_UAS_Flight_Restrictions.geojson | 70265 |
+| MOUSE2-public-release/client/public/airspace/Pending_National_Security_UAS_Flight_Restrictions.geojson | 432331 |
+| MOUSE2-public-release/client/public/favicon.png | 918756 |
+| MOUSE2-public-release/client/public/icon-192.png | 47265 |
+| MOUSE2-public-release/client/public/icon-512.png | 246334 |
+| MOUSE2-public-release/client/public/logo-transparent.png | 918756 |
+| MOUSE2-public-release/client/public/manifest.json | 645 |
+| MOUSE2-public-release/client/public/opengraph.jpg | 26315 |
+| MOUSE2-public-release/client/public/opengraph.png | 718984 |
+| MOUSE2-public-release/client/src/App.tsx | 6287 |
+| MOUSE2-public-release/client/src/components/audio/GlobalAudioReceiver.tsx | 19240 |
+| MOUSE2-public-release/client/src/components/controls/ControlDeck.more.test.tsx | 12939 |
+| MOUSE2-public-release/client/src/components/controls/ControlDeck.test.tsx | 5235 |
+| MOUSE2-public-release/client/src/components/controls/ControlDeck.tsx | 26604 |
+| MOUSE2-public-release/client/src/components/controls/EmergencyProtocolController.test.tsx | 7735 |
+| MOUSE2-public-release/client/src/components/controls/EmergencyProtocolController.tsx | 6395 |
+| MOUSE2-public-release/client/src/components/controls/GamepadController.test.tsx | 12169 |
+| MOUSE2-public-release/client/src/components/controls/GamepadController.tsx | 14379 |
+| MOUSE2-public-release/client/src/components/controls/GamepadMappingDialog.tsx | 11606 |
+| MOUSE2-public-release/client/src/components/controls/SensorAnomalyMonitor.tsx | 3041 |
+| MOUSE2-public-release/client/src/components/layout/DeviceContextBanner.tsx | 5135 |
+| MOUSE2-public-release/client/src/components/layout/PanelErrorBoundary.test.tsx | 1929 |
+| MOUSE2-public-release/client/src/components/layout/PanelErrorBoundary.tsx | 2739 |
+| MOUSE2-public-release/client/src/components/layout/Sidebar.tsx | 6292 |
+| MOUSE2-public-release/client/src/components/layout/TopBar.test.tsx | 9031 |
+| MOUSE2-public-release/client/src/components/layout/TopBar.tsx | 57452 |
+| MOUSE2-public-release/client/src/components/map/MapErrorBoundary.tsx | 1009 |
+| MOUSE2-public-release/client/src/components/map/MapInterface.tsx | 40641 |
+| MOUSE2-public-release/client/src/components/map/MapKeyboardAccess.test.tsx | 2200 |
+| MOUSE2-public-release/client/src/components/map/MapKeyboardAccess.tsx | 1943 |
+| MOUSE2-public-release/client/src/components/map/MissionMap.tsx | 8785 |
+| MOUSE2-public-release/client/src/components/map/NoFlyZoneLegend.tsx | 567 |
+| MOUSE2-public-release/client/src/components/map/NoFlyZoneOverlay.tsx | 1638 |
+| MOUSE2-public-release/client/src/components/map/RegulatoryGeoJsonOverlay.tsx | 19333 |
+| MOUSE2-public-release/client/src/components/navigation/FcNavStatusCard.tsx | 7643 |
+| MOUSE2-public-release/client/src/components/navigation/GpsDeniedNavigationController.tsx | 12061 |
+| MOUSE2-public-release/client/src/components/navigation/MLNavigationEngine.tsx | 27417 |
+| MOUSE2-public-release/client/src/components/panels/AutomationPanel.test.tsx | 10565 |
+| MOUSE2-public-release/client/src/components/panels/AutomationPanel.tsx | 24815 |
+| MOUSE2-public-release/client/src/components/panels/BME688Panel.tsx | 15180 |
+| MOUSE2-public-release/client/src/components/panels/CalibrationPanel.tsx | 9130 |
+| MOUSE2-public-release/client/src/components/panels/DroneSelectionPanel.test.tsx | 4485 |
+| MOUSE2-public-release/client/src/components/panels/DroneSelectionPanel.tsx | 37027 |
+| MOUSE2-public-release/client/src/components/panels/FlightControllerParamsPanel.tsx | 15326 |
+| MOUSE2-public-release/client/src/components/panels/FlightLogbookPanel.tsx | 41023 |
+| MOUSE2-public-release/client/src/components/panels/FlightLogsPanel.tsx | 60174 |
+| MOUSE2-public-release/client/src/components/panels/FlightModeMappingPanel.tsx | 6330 |
+| MOUSE2-public-release/client/src/components/panels/FlightPathOptimizerPanel.test.tsx | 6898 |
+| MOUSE2-public-release/client/src/components/panels/FlightPathOptimizerPanel.tsx | 49331 |
+| MOUSE2-public-release/client/src/components/panels/FollowStatusBox.test.tsx | 4422 |
+| MOUSE2-public-release/client/src/components/panels/FollowStatusBox.tsx | 6776 |
+| MOUSE2-public-release/client/src/components/panels/GUIConfigPanel.tsx | 28686 |
+| MOUSE2-public-release/client/src/components/panels/GeofencingPanel.more.test.tsx | 9415 |
+| MOUSE2-public-release/client/src/components/panels/GeofencingPanel.test.tsx | 4957 |
+| MOUSE2-public-release/client/src/components/panels/GeofencingPanel.tsx | 43674 |
+| MOUSE2-public-release/client/src/components/panels/GeofencingSync.test.tsx | 6330 |
+| MOUSE2-public-release/client/src/components/panels/GpsDeniedNavPanel.test.tsx | 5860 |
+| MOUSE2-public-release/client/src/components/panels/GpsDeniedNavPanel.tsx | 27848 |
+| MOUSE2-public-release/client/src/components/panels/LostLinkCard.test.tsx | 6173 |
+| MOUSE2-public-release/client/src/components/panels/LostLinkCard.tsx | 8213 |
+| MOUSE2-public-release/client/src/components/panels/MappingPanel.test.tsx | 8790 |
+| MOUSE2-public-release/client/src/components/panels/MappingPanel.tsx | 9541 |
+| MOUSE2-public-release/client/src/components/panels/MavlinkSigningCard.test.tsx | 4845 |
+| MOUSE2-public-release/client/src/components/panels/MavlinkSigningCard.tsx | 9885 |
+| MOUSE2-public-release/client/src/components/panels/MavlinkToolsPanel.tsx | 22325 |
+| MOUSE2-public-release/client/src/components/panels/MissionPlannerParityPanel.tsx | 5160 |
+| MOUSE2-public-release/client/src/components/panels/MissionPlanningPanel.test.tsx | 6761 |
+| MOUSE2-public-release/client/src/components/panels/MissionPlanningPanel.tsx | 98702 |
+| MOUSE2-public-release/client/src/components/panels/MissionPlanningRun.test.tsx | 8318 |
+| MOUSE2-public-release/client/src/components/panels/OperationsCenterPanel.test.tsx | 5088 |
+| MOUSE2-public-release/client/src/components/panels/OperationsCenterPanel.tsx | 29252 |
+| MOUSE2-public-release/client/src/components/panels/PluginToolchainPanel.tsx | 10978 |
+| MOUSE2-public-release/client/src/components/panels/RemoteLinkCard.test.tsx | 8432 |
+| MOUSE2-public-release/client/src/components/panels/RemoteLinkCard.tsx | 18174 |
+| MOUSE2-public-release/client/src/components/panels/RtkNtripPanel.tsx | 15754 |
+| MOUSE2-public-release/client/src/components/panels/ServerGeofenceFeedCard.test.tsx | 4670 |
+| MOUSE2-public-release/client/src/components/panels/ServerGeofenceFeedCard.tsx | 5226 |
+| MOUSE2-public-release/client/src/components/panels/SettingsPanel.test.tsx | 24375 |
+| MOUSE2-public-release/client/src/components/panels/SettingsPanel.tsx | 179303 |
+| MOUSE2-public-release/client/src/components/panels/SpeakerPanel.test.tsx | 5719 |
+| MOUSE2-public-release/client/src/components/panels/SpeakerPanel.tsx | 51531 |
+| MOUSE2-public-release/client/src/components/panels/StabilizationPanel.tsx | 1823 |
+| MOUSE2-public-release/client/src/components/panels/SwarmOpsPanel.test.tsx | 8041 |
+| MOUSE2-public-release/client/src/components/panels/SwarmOpsPanel.tsx | 34162 |
+| MOUSE2-public-release/client/src/components/panels/TerminalCommandsPanel.test.tsx | 2153 |
+| MOUSE2-public-release/client/src/components/panels/TerminalCommandsPanel.tsx | 33964 |
+| MOUSE2-public-release/client/src/components/panels/TrackingPanel.tsx | 66164 |
+| MOUSE2-public-release/client/src/components/panels/UserAccessPanel.tsx | 56520 |
+| MOUSE2-public-release/client/src/components/panels/VehicleSetupPanel.tsx | 17333 |
+| MOUSE2-public-release/client/src/components/panels/WindEnvelopeSupervisorCard.tsx | 8193 |
+| MOUSE2-public-release/client/src/components/panels/settings/FcSyncCard.tsx | 13210 |
+| MOUSE2-public-release/client/src/components/panels/settings/FirebaseCloudManager.tsx | 22295 |
+| MOUSE2-public-release/client/src/components/panels/settings/FullDebugManager.tsx | 13812 |
+| MOUSE2-public-release/client/src/components/panels/settings/GoogleAccountManager.tsx | 8547 |
+| MOUSE2-public-release/client/src/components/panels/settings/usePersistOnUserChange.ts | 920 |
+| MOUSE2-public-release/client/src/components/panels/terminalPresets.test.ts | 6209 |
+| MOUSE2-public-release/client/src/components/shared/FcConnectionBadge.tsx | 2912 |
+| MOUSE2-public-release/client/src/components/telemetry/AttitudeIndicator.tsx | 4018 |
+| MOUSE2-public-release/client/src/components/telemetry/GyroscopeIndicator.tsx | 3685 |
+| MOUSE2-public-release/client/src/components/telemetry/MotorAlertBanner.test.tsx | 5510 |
+| MOUSE2-public-release/client/src/components/telemetry/MotorAlertBanner.tsx | 7645 |
+| MOUSE2-public-release/client/src/components/telemetry/TelemetryPanel.test.tsx | 6675 |
+| MOUSE2-public-release/client/src/components/telemetry/TelemetryPanel.tsx | 48625 |
+| MOUSE2-public-release/client/src/components/ui/accordion.tsx | 2001 |
+| MOUSE2-public-release/client/src/components/ui/alert-dialog.tsx | 4563 |
+| MOUSE2-public-release/client/src/components/ui/alert.tsx | 1598 |
+| MOUSE2-public-release/client/src/components/ui/aspect-ratio.tsx | 140 |
+| MOUSE2-public-release/client/src/components/ui/avatar.tsx | 1419 |
+| MOUSE2-public-release/client/src/components/ui/badge.tsx | 1522 |
+| MOUSE2-public-release/client/src/components/ui/breadcrumb.tsx | 2712 |
+| MOUSE2-public-release/client/src/components/ui/button-group.tsx | 2209 |
+| MOUSE2-public-release/client/src/components/ui/button.tsx | 2421 |
+| MOUSE2-public-release/client/src/components/ui/calendar.tsx | 7569 |
+| MOUSE2-public-release/client/src/components/ui/card.tsx | 1828 |
+| MOUSE2-public-release/client/src/components/ui/carousel.tsx | 6210 |
+| MOUSE2-public-release/client/src/components/ui/chart.tsx | 10763 |
+| MOUSE2-public-release/client/src/components/ui/checkbox.tsx | 1096 |
+| MOUSE2-public-release/client/src/components/ui/collapsible.tsx | 329 |
+| MOUSE2-public-release/client/src/components/ui/command.tsx | 4887 |
+| MOUSE2-public-release/client/src/components/ui/context-menu.tsx | 7406 |
+| MOUSE2-public-release/client/src/components/ui/dialog.tsx | 3979 |
+| MOUSE2-public-release/client/src/components/ui/dialogFocus.test.tsx | 6684 |
+| MOUSE2-public-release/client/src/components/ui/drawer.tsx | 3007 |
+| MOUSE2-public-release/client/src/components/ui/dropdown-menu.tsx | 7606 |
+| MOUSE2-public-release/client/src/components/ui/empty.tsx | 2396 |
+| MOUSE2-public-release/client/src/components/ui/field.tsx | 6044 |
+| MOUSE2-public-release/client/src/components/ui/form.tsx | 4175 |
+| MOUSE2-public-release/client/src/components/ui/hover-card.tsx | 1237 |
+| MOUSE2-public-release/client/src/components/ui/input-group.tsx | 4971 |
+| MOUSE2-public-release/client/src/components/ui/input-otp.tsx | 2143 |
+| MOUSE2-public-release/client/src/components/ui/input.tsx | 768 |
+| MOUSE2-public-release/client/src/components/ui/item.tsx | 4494 |
+| MOUSE2-public-release/client/src/components/ui/kbd.tsx | 862 |
+| MOUSE2-public-release/client/src/components/ui/label.tsx | 724 |
+| MOUSE2-public-release/client/src/components/ui/menubar.tsx | 8608 |
+| MOUSE2-public-release/client/src/components/ui/navigation-menu.tsx | 5124 |
+| MOUSE2-public-release/client/src/components/ui/pagination.tsx | 2751 |
+| MOUSE2-public-release/client/src/components/ui/popover.tsx | 1540 |
+| MOUSE2-public-release/client/src/components/ui/popoverFocus.test.tsx | 2735 |
+| MOUSE2-public-release/client/src/components/ui/progress.tsx | 792 |
+| MOUSE2-public-release/client/src/components/ui/radio-group.tsx | 1475 |
+| MOUSE2-public-release/client/src/components/ui/resizable.tsx | 1723 |
+| MOUSE2-public-release/client/src/components/ui/scroll-area.tsx | 1642 |
+| MOUSE2-public-release/client/src/components/ui/select.tsx | 5745 |
+| MOUSE2-public-release/client/src/components/ui/separator.tsx | 756 |
+| MOUSE2-public-release/client/src/components/ui/sheet.tsx | 4424 |
+| MOUSE2-public-release/client/src/components/ui/sidebar.tsx | 21846 |
+| MOUSE2-public-release/client/src/components/ui/skeleton.tsx | 266 |
+| MOUSE2-public-release/client/src/components/ui/slider.tsx | 1320 |
+| MOUSE2-public-release/client/src/components/ui/sonner.tsx | 894 |
+| MOUSE2-public-release/client/src/components/ui/spinner.tsx | 331 |
+| MOUSE2-public-release/client/src/components/ui/switch.tsx | 1148 |
+| MOUSE2-public-release/client/src/components/ui/table.tsx | 2859 |
+| MOUSE2-public-release/client/src/components/ui/tabs.tsx | 1877 |
+| MOUSE2-public-release/client/src/components/ui/textarea.tsx | 649 |
+| MOUSE2-public-release/client/src/components/ui/toast.tsx | 4845 |
+| MOUSE2-public-release/client/src/components/ui/toaster.tsx | 772 |
+| MOUSE2-public-release/client/src/components/ui/toggle-group.tsx | 1753 |
+| MOUSE2-public-release/client/src/components/ui/toggle.tsx | 1551 |
+| MOUSE2-public-release/client/src/components/ui/tooltip.tsx | 1267 |
+| MOUSE2-public-release/client/src/components/video/ARHudOverlay.test.tsx | 916 |
+| MOUSE2-public-release/client/src/components/video/ARHudOverlay.tsx | 17741 |
+| MOUSE2-public-release/client/src/components/video/VideoFeed.test.tsx | 11434 |
+| MOUSE2-public-release/client/src/components/video/VideoFeed.tsx | 95096 |
+| MOUSE2-public-release/client/src/components/video/mediaCapture.test.ts | 4286 |
+| MOUSE2-public-release/client/src/components/video/mediaCapture.ts | 5084 |
+| MOUSE2-public-release/client/src/contexts/AppStateContext.test.tsx | 11132 |
+| MOUSE2-public-release/client/src/contexts/AppStateContext.tsx | 5482 |
+| MOUSE2-public-release/client/src/contexts/TelemetryContext.tsx | 2563 |
+| MOUSE2-public-release/client/src/hooks/use-mobile.tsx | 565 |
+| MOUSE2-public-release/client/src/hooks/use-toast.ts | 3895 |
+| MOUSE2-public-release/client/src/hooks/useAppConfig.ts | 5662 |
+| MOUSE2-public-release/client/src/hooks/useBME688.ts | 1112 |
+| MOUSE2-public-release/client/src/hooks/useDeviceContext.test.tsx | 2093 |
+| MOUSE2-public-release/client/src/hooks/useDeviceContext.ts | 8332 |
+| MOUSE2-public-release/client/src/hooks/useNoFlyZones.test.tsx | 5860 |
+| MOUSE2-public-release/client/src/hooks/useNoFlyZones.ts | 5869 |
+| MOUSE2-public-release/client/src/hooks/useObjectDetection.ts | 5197 |
+| MOUSE2-public-release/client/src/hooks/useOperatorPreferences.ts | 1626 |
+| MOUSE2-public-release/client/src/hooks/usePermissions.test.tsx | 3040 |
+| MOUSE2-public-release/client/src/hooks/usePermissions.ts | 2132 |
+| MOUSE2-public-release/client/src/index.css | 17208 |
+| MOUSE2-public-release/client/src/lib/a11y.test.tsx | 2052 |
+| MOUSE2-public-release/client/src/lib/a11y.ts | 5384 |
+| MOUSE2-public-release/client/src/lib/api.test.ts | 5311 |
+| MOUSE2-public-release/client/src/lib/api.ts | 9337 |
+| MOUSE2-public-release/client/src/lib/apiErrors.ts | 382 |
+| MOUSE2-public-release/client/src/lib/ardupilotParams.ts | 4220 |
+| MOUSE2-public-release/client/src/lib/battery.ts | 2254 |
+| MOUSE2-public-release/client/src/lib/centralConfig.test.ts | 3416 |
+| MOUSE2-public-release/client/src/lib/centralConfig.ts | 6343 |
+| MOUSE2-public-release/client/src/lib/clientSession.test.ts | 2289 |
+| MOUSE2-public-release/client/src/lib/clientState.test.ts | 1415 |
+| MOUSE2-public-release/client/src/lib/clientState.ts | 3235 |
+| MOUSE2-public-release/client/src/lib/commandService.test.ts | 2433 |
+| MOUSE2-public-release/client/src/lib/commandService.ts | 1747 |
+| MOUSE2-public-release/client/src/lib/droneGeofence.ts | 4534 |
+| MOUSE2-public-release/client/src/lib/faaOverlay.test.ts | 2575 |
+| MOUSE2-public-release/client/src/lib/faaOverlay.ts | 3743 |
+| MOUSE2-public-release/client/src/lib/fcSync.test.ts | 6399 |
+| MOUSE2-public-release/client/src/lib/fcSync.ts | 4086 |
+| MOUSE2-public-release/client/src/lib/firebase.ts | 4878 |
+| MOUSE2-public-release/client/src/lib/followApi.test.ts | 895 |
+| MOUSE2-public-release/client/src/lib/followApi.ts | 8250 |
+| MOUSE2-public-release/client/src/lib/geofenceInput.test.ts | 2209 |
+| MOUSE2-public-release/client/src/lib/geofenceInput.ts | 2583 |
+| MOUSE2-public-release/client/src/lib/hudTelemetry.test.ts | 1461 |
+| MOUSE2-public-release/client/src/lib/hudTelemetry.ts | 1005 |
+| MOUSE2-public-release/client/src/lib/imagePan.test.ts | 953 |
+| MOUSE2-public-release/client/src/lib/imagePan.ts | 925 |
+| MOUSE2-public-release/client/src/lib/logErr.ts | 222 |
+| MOUSE2-public-release/client/src/lib/mapTiles.ts | 1432 |
+| MOUSE2-public-release/client/src/lib/missionPatterns.test.ts | 4380 |
+| MOUSE2-public-release/client/src/lib/missionPatterns.ts | 3990 |
+| MOUSE2-public-release/client/src/lib/noFlyZones.test.ts | 4469 |
+| MOUSE2-public-release/client/src/lib/noFlyZones.ts | 8801 |
+| MOUSE2-public-release/client/src/lib/ocrLoader.ts | 1904 |
+| MOUSE2-public-release/client/src/lib/operationsLog.ts | 3635 |
+| MOUSE2-public-release/client/src/lib/platform.ts | 3294 |
+| MOUSE2-public-release/client/src/lib/queryClient.ts | 2275 |
+| MOUSE2-public-release/client/src/lib/sessionExpiry.test.ts | 4441 |
+| MOUSE2-public-release/client/src/lib/sessionExpiry.ts | 3603 |
+| MOUSE2-public-release/client/src/lib/storedJson.test.ts | 1386 |
+| MOUSE2-public-release/client/src/lib/storedJson.ts | 1267 |
+| MOUSE2-public-release/client/src/lib/telemetryNormalize.ts | 1338 |
+| MOUSE2-public-release/client/src/lib/telemetryStreamStatus.ts | 1353 |
+| MOUSE2-public-release/client/src/lib/utils.ts | 166 |
+| MOUSE2-public-release/client/src/lib/waypointParams.test.ts | 3555 |
+| MOUSE2-public-release/client/src/lib/waypointParams.ts | 6500 |
+| MOUSE2-public-release/client/src/lib/zodConfig.ts | 499 |
+| MOUSE2-public-release/client/src/main.tsx | 4164 |
+| MOUSE2-public-release/client/src/pages/home.tsx | 31835 |
+| MOUSE2-public-release/client/src/pages/not-found.tsx | 711 |
+| MOUSE2-public-release/client/src/test/axe.ts | 639 |
+| MOUSE2-public-release/client/src/test/radixShims.ts | 545 |
+| MOUSE2-public-release/client/src/test/setup.ts | 1153 |
+| MOUSE2-public-release/components.json | 451 |
+| MOUSE2-public-release/data/.gitkeep | 0 |
+| MOUSE2-public-release/docs/FOLLOW.md | 24577 |
+| MOUSE2-public-release/docs/GPS_DENIED.md | 9303 |
+| MOUSE2-public-release/docs/LOST_LINK.md | 8542 |
+| MOUSE2-public-release/docs/REMOTE_LINK.md | 16349 |
+| MOUSE2-public-release/docs/TELEMETRY_STREAMS.md | 3759 |
+| MOUSE2-public-release/docs/audit/HAL.md | 17972 |
+| MOUSE2-public-release/docs/audit/MATHEMATICAL_VALIDATION.md | 3573 |
+| MOUSE2-public-release/docs/audit/REMAINING_ISSUES.md | 50204 |
+| MOUSE2-public-release/docs/audit/SECURITY_AUDIT.md | 6242 |
+| MOUSE2-public-release/docs/audit/TESTING_REPORT.md | 33473 |
+| MOUSE2-public-release/docs/audit/archive/AUDIT_REPORT_2026-03.md | 88758 |
+| MOUSE2-public-release/docs/audit/archive/AUDIT_REPORT_PRODUCTION_2026-03.md | 9406 |
+| MOUSE2-public-release/docs/audit/archive/README.md | 655 |
+| MOUSE2-public-release/electron-builder.config.cjs | 2318 |
+| MOUSE2-public-release/electron/icon.png | 718984 |
+| MOUSE2-public-release/electron/icon.svg | 1516 |
+| MOUSE2-public-release/electron/logo-white.png | 718984 |
+| MOUSE2-public-release/electron/main.cjs | 11589 |
+| MOUSE2-public-release/electron/preload.cjs | 1532 |
+| MOUSE2-public-release/electron/splash.html | 2185 |
+| MOUSE2-public-release/electron/urlPolicy.cjs | 940 |
+| MOUSE2-public-release/firebase.json | 241 |
+| MOUSE2-public-release/package-lock.json | 564152 |
+| MOUSE2-public-release/package.json | 5337 |
+| MOUSE2-public-release/plugins/sample-tools/plugin.json | 416 |
+| MOUSE2-public-release/plugins/sample-tools/tools/list_data_dir.sh | 165 |
+| MOUSE2-public-release/plugins/sample-tools/tools/system_health.sh | 580 |
+| MOUSE2-public-release/postcss.config.js | 80 |
+| MOUSE2-public-release/replit.md | 7521 |
+| MOUSE2-public-release/requirements.txt | 534 |
+| MOUSE2-public-release/script/build.ts | 1417 |
+| MOUSE2-public-release/script/check-secrets.sh | 949 |
+| MOUSE2-public-release/script/extract-routes.ts | 13293 |
+| MOUSE2-public-release/script/prune-imports.ts | 1928 |
+| MOUSE2-public-release/scripts/ardupilot/mouse_gps_denied.lua | 7899 |
+| MOUSE2-public-release/scripts/bme688_monitor.py | 12017 |
+| MOUSE2-public-release/scripts/build-standalone.ps1 | 6309 |
+| MOUSE2-public-release/scripts/build-standalone.sh | 12711 |
+| MOUSE2-public-release/scripts/companion/follow/__init__.py | 197 |
+| MOUSE2-public-release/scripts/companion/follow/__main__.py | 457 |
+| MOUSE2-public-release/scripts/companion/follow/app.py | 29398 |
+| MOUSE2-public-release/scripts/companion/follow/camera.py | 5956 |
+| MOUSE2-public-release/scripts/companion/follow/control_port.py | 11170 |
+| MOUSE2-public-release/scripts/companion/follow/controller.py | 23329 |
+| MOUSE2-public-release/scripts/companion/follow/detectors.py | 17606 |
+| MOUSE2-public-release/scripts/companion/follow/geo.py | 12560 |
+| MOUSE2-public-release/scripts/companion/follow/perception.py | 15586 |
+| MOUSE2-public-release/scripts/companion/follow/safety.py | 7129 |
+| MOUSE2-public-release/scripts/companion/follow/sim.py | 8970 |
+| MOUSE2-public-release/scripts/companion/follow/tracker.py | 11454 |
+| MOUSE2-public-release/scripts/companion/follow/vehicle.py | 14343 |
+| MOUSE2-public-release/scripts/companion/follow/vehicle_px4.py | 15801 |
+| MOUSE2-public-release/scripts/companion/providers.py | 10392 |
+| MOUSE2-public-release/scripts/companion/remote_link.py | 26158 |
+| MOUSE2-public-release/scripts/companion/vio_bridge.py | 11651 |
+| MOUSE2-public-release/scripts/gps_nav_monitor.py | 19142 |
+| MOUSE2-public-release/scripts/mavlink_airframe.py | 6900 |
+| MOUSE2-public-release/scripts/mavlink_autopilot_version.py | 5129 |
+| MOUSE2-public-release/scripts/mavlink_calibration.py | 5372 |
+| MOUSE2-public-release/scripts/mavlink_common.py | 13326 |
+| MOUSE2-public-release/scripts/mavlink_dataflash.py | 8423 |
+| MOUSE2-public-release/scripts/mavlink_fence.py | 10164 |
+| MOUSE2-public-release/scripts/mavlink_firmware.py | 5944 |
+| MOUSE2-public-release/scripts/mavlink_geotag.py | 8429 |
+| MOUSE2-public-release/scripts/mavlink_gps_denied.py | 19887 |
+| MOUSE2-public-release/scripts/mavlink_inspector.py | 8630 |
+| MOUSE2-public-release/scripts/mavlink_link_share.py | 10867 |
+| MOUSE2-public-release/scripts/mavlink_mission.py | 30077 |
+| MOUSE2-public-release/scripts/mavlink_params.py | 10036 |
+| MOUSE2-public-release/scripts/mavlink_rally.py | 7006 |
+| MOUSE2-public-release/scripts/mavlink_retrace_mission.py | 9983 |
+| MOUSE2-public-release/scripts/mavlink_signing.py | 15365 |
+| MOUSE2-public-release/scripts/mavlink_telemetry_stream.py | 15468 |
+| MOUSE2-public-release/scripts/mavlink_vehicle_control.py | 23867 |
+| MOUSE2-public-release/scripts/runtime_bootstrap.py | 2598 |
+| MOUSE2-public-release/scripts/servo_control.py | 6359 |
+| MOUSE2-public-release/scripts/setup-gpio-access.sh | 2725 |
+| MOUSE2-public-release/scripts/stabilization_supervisor.py | 25126 |
+| MOUSE2-public-release/server/actuationInterlock.ts | 3473 |
+| MOUSE2-public-release/server/app.ts | 5705 |
+| MOUSE2-public-release/server/asyncErrors.ts | 2020 |
+| MOUSE2-public-release/server/atomicFile.ts | 768 |
+| MOUSE2-public-release/server/authStore.ts | 17935 |
+| MOUSE2-public-release/server/bridge.ts | 9503 |
+| MOUSE2-public-release/server/cloudRetryQueue.ts | 4342 |
+| MOUSE2-public-release/server/cloudSync.ts | 5879 |
+| MOUSE2-public-release/server/commandLease.ts | 8547 |
+| MOUSE2-public-release/server/commandService.ts | 5625 |
+| MOUSE2-public-release/server/commandTemplate.ts | 3050 |
+| MOUSE2-public-release/server/dataDir.ts | 481 |
+| MOUSE2-public-release/server/db/client.ts | 587 |
+| MOUSE2-public-release/server/db/migrate.ts | 1146 |
+| MOUSE2-public-release/server/db/migrations/001_initial.sql | 8987 |
+| MOUSE2-public-release/server/db/migrations/002_mission_automation_runs.sql | 1012 |
+| MOUSE2-public-release/server/db/migrations/003_audio_session_extras.sql | 377 |
+| MOUSE2-public-release/server/db/migrations/004_automation_recipes_description.sql | 183 |
+| MOUSE2-public-release/server/db/migrations/005_terminal_command_presets.sql | 200 |
+| MOUSE2-public-release/server/db/migrations/006_mapping_3d_persistence.sql | 810 |
+| MOUSE2-public-release/server/db/migrations/007_drone_hardware_profile.sql | 127 |
+| MOUSE2-public-release/server/db/migrations/008_fc_applied_state_per_kind.sql | 1024 |
+| MOUSE2-public-release/server/db/migrations/009_motor_telemetry_8_motors.sql | 873 |
+| MOUSE2-public-release/server/db/migrations/010_operations_domain.sql | 1673 |
+| MOUSE2-public-release/server/db/migrations/011_operations_pilots.sql | 474 |
+| MOUSE2-public-release/server/firebaseAdmin.ts | 4581 |
+| MOUSE2-public-release/server/flightDynamics.ts | 47528 |
+| MOUSE2-public-release/server/googleAuth.ts | 15713 |
+| MOUSE2-public-release/server/googleDrive.ts | 6103 |
+| MOUSE2-public-release/server/googleSheets.ts | 8471 |
+| MOUSE2-public-release/server/hal/autopilot-capabilities.json | 1385 |
+| MOUSE2-public-release/server/hal/bridgeAdapter.ts | 17885 |
+| MOUSE2-public-release/server/hal/capabilities.ts | 6074 |
+| MOUSE2-public-release/server/hal/fakeAdapter.ts | 18784 |
+| MOUSE2-public-release/server/hal/index.ts | 1986 |
+| MOUSE2-public-release/server/hal/legacy.ts | 1039 |
+| MOUSE2-public-release/server/hal/profile.ts | 3729 |
+| MOUSE2-public-release/server/hal/registry.ts | 3999 |
+| MOUSE2-public-release/server/hal/types.ts | 10783 |
+| MOUSE2-public-release/server/hal/vehicleCalls.ts | 1503 |
+| MOUSE2-public-release/server/index.ts | 6870 |
+| MOUSE2-public-release/server/largeBodyRoutes.ts | 1136 |
+| MOUSE2-public-release/server/linkShareRegistry.ts | 2790 |
+| MOUSE2-public-release/server/mavlinkConnection.ts | 7925 |
+| MOUSE2-public-release/server/mavlinkSigningStore.ts | 21554 |
+| MOUSE2-public-release/server/netGuard.ts | 3567 |
+| MOUSE2-public-release/server/offlineSyncIdempotency.ts | 3507 |
+| MOUSE2-public-release/server/pathGuard.ts | 1874 |
+| MOUSE2-public-release/server/pluginToolRunner.ts | 4269 |
+| MOUSE2-public-release/server/pythonEnv.ts | 833 |
+| MOUSE2-public-release/server/rateLimit.ts | 11727 |
+| MOUSE2-public-release/server/redact.ts | 1047 |
+| MOUSE2-public-release/server/remoteLink/deviceStore.ts | 18468 |
+| MOUSE2-public-release/server/remoteLink/index.ts | 11492 |
+| MOUSE2-public-release/server/remoteLink/mavlinkFramer.ts | 4502 |
+| MOUSE2-public-release/server/remoteLink/policy.ts | 14803 |
+| MOUSE2-public-release/server/remoteLink/policyChecker.ts | 9743 |
+| MOUSE2-public-release/server/remoteLink/relayHub.ts | 15840 |
+| MOUSE2-public-release/server/routes.ts | 65516 |
+| MOUSE2-public-release/server/routes/admin.ts | 12473 |
+| MOUSE2-public-release/server/routes/airspace.ts | 12325 |
+| MOUSE2-public-release/server/routes/appConfig.ts | 5552 |
+| MOUSE2-public-release/server/routes/audio.ts | 10925 |
+| MOUSE2-public-release/server/routes/auth.ts | 4419 |
+| MOUSE2-public-release/server/routes/automation.ts | 11261 |
+| MOUSE2-public-release/server/routes/backlog.ts | 7817 |
+| MOUSE2-public-release/server/routes/cameraSettings.ts | 1708 |
+| MOUSE2-public-release/server/routes/cloud.ts | 24101 |
+| MOUSE2-public-release/server/routes/commands.ts | 10462 |
+| MOUSE2-public-release/server/routes/debug.ts | 357 |
+| MOUSE2-public-release/server/routes/debugEvents.ts | 5783 |
+| MOUSE2-public-release/server/routes/deps.ts | 5459 |
+| MOUSE2-public-release/server/routes/drones.ts | 12978 |
+| MOUSE2-public-release/server/routes/firmware.ts | 11021 |
+| MOUSE2-public-release/server/routes/flightSessions.ts | 6072 |
+| MOUSE2-public-release/server/routes/follow.ts | 8444 |
+| MOUSE2-public-release/server/routes/geofences.ts | 5002 |
+| MOUSE2-public-release/server/routes/google.ts | 10792 |
+| MOUSE2-public-release/server/routes/gpsDenied.ts | 11530 |
+| MOUSE2-public-release/server/routes/linkShare.ts | 1866 |
+| MOUSE2-public-release/server/routes/lostLink.ts | 11828 |
+| MOUSE2-public-release/server/routes/mapping.ts | 8717 |
+| MOUSE2-public-release/server/routes/mavlinkConfig.ts | 33937 |
+| MOUSE2-public-release/server/routes/mavlinkControl.ts | 20993 |
+| MOUSE2-public-release/server/routes/mavlinkLinks.ts | 32208 |
+| MOUSE2-public-release/server/routes/mavlinkMission.ts | 25761 |
+| MOUSE2-public-release/server/routes/mavlinkSigning.ts | 15413 |
+| MOUSE2-public-release/server/routes/media.ts | 4647 |
+| MOUSE2-public-release/server/routes/messages.ts | 12498 |
+| MOUSE2-public-release/server/routes/middleware.ts | 13637 |
+| MOUSE2-public-release/server/routes/missions.ts | 28589 |
+| MOUSE2-public-release/server/routes/motorAutoLand.ts | 2985 |
+| MOUSE2-public-release/server/routes/operations.ts | 7205 |
+| MOUSE2-public-release/server/routes/operator.ts | 9474 |
+| MOUSE2-public-release/server/routes/plugins.ts | 11292 |
+| MOUSE2-public-release/server/routes/remoteLink.ts | 14323 |
+| MOUSE2-public-release/server/routes/servo.ts | 3766 |
+| MOUSE2-public-release/server/routes/shared.ts | 40793 |
+| MOUSE2-public-release/server/routes/stabilization.ts | 7579 |
+| MOUSE2-public-release/server/routes/telemetryData.ts | 15059 |
+| MOUSE2-public-release/server/routes/terminalCommands.ts | 1237 |
+| MOUSE2-public-release/server/securityHeaders.ts | 5331 |
+| MOUSE2-public-release/server/services/AiAdvisorService.ts | 8323 |
+| MOUSE2-public-release/server/services/AudioSessionService.ts | 3610 |
+| MOUSE2-public-release/server/services/AutomationService.ts | 11060 |
+| MOUSE2-public-release/server/services/FCStateService.ts | 2683 |
+| MOUSE2-public-release/server/services/Mapping3DService.ts | 8449 |
+| MOUSE2-public-release/server/services/MissionExecutionService.ts | 5143 |
+| MOUSE2-public-release/server/services/OperatorPreferenceService.ts | 3220 |
+| MOUSE2-public-release/server/services/TerminalCommandPresetService.ts | 1510 |
+| MOUSE2-public-release/server/services/appConfigService.ts | 7324 |
+| MOUSE2-public-release/server/services/backtrace.ts | 2106 |
+| MOUSE2-public-release/server/services/companionTransport.ts | 7563 |
+| MOUSE2-public-release/server/services/faaAirspace.ts | 14167 |
+| MOUSE2-public-release/server/services/followService.ts | 22559 |
+| MOUSE2-public-release/server/services/geofenceEnforcer.ts | 17967 |
+| MOUSE2-public-release/server/services/index.ts | 1443 |
+| MOUSE2-public-release/server/services/keyChangeRestart.ts | 2707 |
+| MOUSE2-public-release/server/services/linkShare.ts | 7690 |
+| MOUSE2-public-release/server/services/lostLink.ts | 14298 |
+| MOUSE2-public-release/server/services/manualControlSession.ts | 5758 |
+| MOUSE2-public-release/server/services/manualPreemption.ts | 4377 |
+| MOUSE2-public-release/server/services/mediaStaging.ts | 1114 |
+| MOUSE2-public-release/server/services/motorAutoLand.ts | 14956 |
+| MOUSE2-public-release/server/services/motorTelemetry.ts | 4619 |
+| MOUSE2-public-release/server/services/retrace.ts | 12394 |
+| MOUSE2-public-release/server/services/retraceBridge.ts | 2926 |
+| MOUSE2-public-release/server/services/serviceAccountPath.ts | 1649 |
+| MOUSE2-public-release/server/services/stabilizationSupervisor.ts | 7228 |
+| MOUSE2-public-release/server/services/takeoffLimits.ts | 1295 |
+| MOUSE2-public-release/server/services/telemetryStream.ts | 12211 |
+| MOUSE2-public-release/server/services/ttsCommand.ts | 2149 |
+| MOUSE2-public-release/server/sessionStore.ts | 11376 |
+| MOUSE2-public-release/server/sharedLinks.ts | 561 |
+| MOUSE2-public-release/server/shutdown.ts | 1667 |
+| MOUSE2-public-release/server/static.ts | 1037 |
+| MOUSE2-public-release/server/storage.ts | 40951 |
+| MOUSE2-public-release/server/storage/dataDirLock.ts | 10880 |
+| MOUSE2-public-release/server/storage/dbStorage.ts | 48137 |
+| MOUSE2-public-release/server/storage/opsRecords.ts | 3478 |
+| MOUSE2-public-release/server/storage/types.ts | 5087 |
+| MOUSE2-public-release/server/vite.ts | 1534 |
+| MOUSE2-public-release/shared/airframe.ts | 23554 |
+| MOUSE2-public-release/shared/appConfig.ts | 8633 |
+| MOUSE2-public-release/shared/armedTunableParams.ts | 2576 |
+| MOUSE2-public-release/shared/gamepadMapping.ts | 8036 |
+| MOUSE2-public-release/shared/gpsDenied.ts | 25756 |
+| MOUSE2-public-release/shared/gpsDeniedPx4.ts | 18667 |
+| MOUSE2-public-release/shared/hardcodedFirebaseConfig.ts | 2369 |
+| MOUSE2-public-release/shared/hardwareProfile.ts | 1736 |
+| MOUSE2-public-release/shared/motorHealth.ts | 23210 |
+| MOUSE2-public-release/shared/navEstimator.ts | 13093 |
+| MOUSE2-public-release/shared/operations.ts | 5726 |
+| MOUSE2-public-release/shared/permissions.ts | 3037 |
+| MOUSE2-public-release/shared/schema.ts | 21009 |
+| MOUSE2-public-release/shared/terminalCommands.ts | 5637 |
+| MOUSE2-public-release/start-electron.bat | 1263 |
+| MOUSE2-public-release/start-electron.sh | 1211 |
+| MOUSE2-public-release/start-linux.sh | 4183 |
+| MOUSE2-public-release/start-macos.sh | 3042 |
+| MOUSE2-public-release/start-pi-onboard.sh | 3721 |
+| MOUSE2-public-release/start-windows.bat | 3819 |
+| MOUSE2-public-release/tests/critical/a11yNames.test.ts | 11630 |
+| MOUSE2-public-release/tests/critical/airframe.test.ts | 13145 |
+| MOUSE2-public-release/tests/critical/armedTunableParams.test.ts | 1027 |
+| MOUSE2-public-release/tests/critical/authStore.test.ts | 5156 |
+| MOUSE2-public-release/tests/critical/authorization.test.ts | 4509 |
+| MOUSE2-public-release/tests/critical/battery.test.ts | 1382 |
+| MOUSE2-public-release/tests/critical/commandLease.test.ts | 9982 |
+| MOUSE2-public-release/tests/critical/commandRoutes.test.ts | 16776 |
+| MOUSE2-public-release/tests/critical/commandService.test.ts | 4619 |
+| MOUSE2-public-release/tests/critical/connection.test.ts | 4293 |
+| MOUSE2-public-release/tests/critical/connectionIdentity.test.ts | 2257 |
+| MOUSE2-public-release/tests/critical/contrast.test.ts | 5621 |
+| MOUSE2-public-release/tests/critical/covAdminRoutes.test.ts | 13306 |
+| MOUSE2-public-release/tests/critical/covAudioMappingAutomation.test.ts | 23557 |
+| MOUSE2-public-release/tests/critical/covAuthStore.test.ts | 10833 |
+| MOUSE2-public-release/tests/critical/covCloudRetryQueue.test.ts | 7320 |
+| MOUSE2-public-release/tests/critical/covCloudRoutes.test.ts | 21281 |
+| MOUSE2-public-release/tests/critical/covDataRoutes.test.ts | 18691 |
+| MOUSE2-public-release/tests/critical/covDataflashRoutes.test.ts | 8432 |
+| MOUSE2-public-release/tests/critical/covFirmwareServoRoutes.test.ts | 14249 |
+| MOUSE2-public-release/tests/critical/covMavlinkParamsRoutes.test.ts | 10161 |
+| MOUSE2-public-release/tests/critical/covMissionRoutes.test.ts | 18941 |
+| MOUSE2-public-release/tests/critical/covMissionRunStore.test.ts | 4455 |
+| MOUSE2-public-release/tests/critical/covPluginRoutes.test.ts | 11528 |
+| MOUSE2-public-release/tests/critical/covRuntimeState.test.ts | 6528 |
+| MOUSE2-public-release/tests/critical/covSettingsRoutes.test.ts | 14763 |
+| MOUSE2-public-release/tests/critical/covSharedHelpers.test.ts | 10847 |
+| MOUSE2-public-release/tests/critical/covStorageParity.test.ts | 25355 |
+| MOUSE2-public-release/tests/critical/covTelemetryAirspaceRoutes.test.ts | 18182 |
+| MOUSE2-public-release/tests/critical/covWebSocket.test.ts | 8048 |
+| MOUSE2-public-release/tests/critical/dataDir.test.ts | 1967 |
+| MOUSE2-public-release/tests/critical/dbStorageRace.test.ts | 6734 |
+| MOUSE2-public-release/tests/critical/driveQuery.test.ts | 452 |
+| MOUSE2-public-release/tests/critical/electronUrlPolicy.test.ts | 1414 |
+| MOUSE2-public-release/tests/critical/faaAirspace.test.ts | 7591 |
+| MOUSE2-public-release/tests/critical/fcStateService.test.ts | 5168 |
+| MOUSE2-public-release/tests/critical/fileStorageConcurrency.test.ts | 3238 |
+| MOUSE2-public-release/tests/critical/fileStorageMultiprocess.test.ts | 6688 |
+| MOUSE2-public-release/tests/critical/fixtures/motor_outputs_sitl.json | 576389 |
+| MOUSE2-public-release/tests/critical/flightDynamics.test.ts | 13998 |
+| MOUSE2-public-release/tests/critical/focusOrder.test.ts | 5925 |
+| MOUSE2-public-release/tests/critical/followCompanionTls.test.ts | 7940 |
+| MOUSE2-public-release/tests/critical/followRoutes.test.ts | 6930 |
+| MOUSE2-public-release/tests/critical/geofence.test.ts | 10355 |
+| MOUSE2-public-release/tests/critical/geofenceRoutes.test.ts | 5612 |
+| MOUSE2-public-release/tests/critical/googleRoutes.test.ts | 23320 |
+| MOUSE2-public-release/tests/critical/gpsDenied.test.ts | 12391 |
+| MOUSE2-public-release/tests/critical/gpsDeniedPx4.test.ts | 6892 |
+| MOUSE2-public-release/tests/critical/gpsDeniedStream.test.ts | 1756 |
+| MOUSE2-public-release/tests/critical/guards.test.ts | 6903 |
+| MOUSE2-public-release/tests/critical/hal.test.ts | 5903 |
+| MOUSE2-public-release/tests/critical/halContract.test.ts | 2064 |
+| MOUSE2-public-release/tests/critical/halContractSuite.ts | 17329 |
+| MOUSE2-public-release/tests/critical/halRoutes.test.ts | 12360 |
+| MOUSE2-public-release/tests/critical/halSetupRoutes.test.ts | 24622 |
+| MOUSE2-public-release/tests/critical/halStep2.test.ts | 12128 |
+| MOUSE2-public-release/tests/critical/hardening.test.ts | 6331 |
+| MOUSE2-public-release/tests/critical/helpers/dbWorker.ts | 1409 |
+| MOUSE2-public-release/tests/critical/helpers/storageWorker.ts | 1898 |
+| MOUSE2-public-release/tests/critical/httpRoutes.test.ts | 54834 |
+| MOUSE2-public-release/tests/critical/keyChangeRestart.test.ts | 4356 |
+| MOUSE2-public-release/tests/critical/linkShare.test.ts | 8907 |
+| MOUSE2-public-release/tests/critical/lostLink.test.ts | 15583 |
+| MOUSE2-public-release/tests/critical/lostLinkRetrace.test.ts | 17445 |
+| MOUSE2-public-release/tests/critical/manualControl.test.ts | 3506 |
+| MOUSE2-public-release/tests/critical/manualPreemption.test.ts | 4286 |
+| MOUSE2-public-release/tests/critical/mavlinkControlRoutes.test.ts | 13412 |
+| MOUSE2-public-release/tests/critical/mavlinkLinkRoutes.test.ts | 22476 |
+| MOUSE2-public-release/tests/critical/mavlinkMissionRoutes.test.ts | 23413 |
+| MOUSE2-public-release/tests/critical/mavlinkSigningRoutes.test.ts | 13221 |
+| MOUSE2-public-release/tests/critical/mavlinkSigningStore.test.ts | 14650 |
+| MOUSE2-public-release/tests/critical/mediaStaging.test.ts | 2250 |
+| MOUSE2-public-release/tests/critical/missionRunRestore.test.ts | 8880 |
+| MOUSE2-public-release/tests/critical/motorAutoLand.test.ts | 11635 |
+| MOUSE2-public-release/tests/critical/motorHealth.test.ts | 15739 |
+| MOUSE2-public-release/tests/critical/motorTelemetryDb.test.ts | 3233 |
+| MOUSE2-public-release/tests/critical/navEstimator.test.ts | 4507 |
+| MOUSE2-public-release/tests/critical/ocrLoader.test.ts | 1907 |
+| MOUSE2-public-release/tests/critical/offlineSyncIdempotency.test.ts | 879 |
+| MOUSE2-public-release/tests/critical/operationsRoutes.test.ts | 7218 |
+| MOUSE2-public-release/tests/critical/operatorSerialAndConnTest.test.ts | 8249 |
+| MOUSE2-public-release/tests/critical/ownerDecisionRoutes.test.ts | 7227 |
+| MOUSE2-public-release/tests/critical/pluginToolRunner.test.ts | 2039 |
+| MOUSE2-public-release/tests/critical/redactAndHeaders.test.ts | 4975 |
+| MOUSE2-public-release/tests/critical/remoteLink.test.ts | 18132 |
+| MOUSE2-public-release/tests/critical/remoteLinkPolicy.test.ts | 21896 |
+| MOUSE2-public-release/tests/critical/remoteLinkPolicyRoutes.test.ts | 14724 |
+| MOUSE2-public-release/tests/critical/remoteLinkRoutes.test.ts | 15559 |
+| MOUSE2-public-release/tests/critical/routeInventory.test.ts | 3919 |
+| MOUSE2-public-release/tests/critical/serverHardening.test.ts | 4673 |
+| MOUSE2-public-release/tests/critical/serviceAccountPath.test.ts | 1874 |
+| MOUSE2-public-release/tests/critical/sessionStore.test.ts | 6675 |
+| MOUSE2-public-release/tests/critical/sharedLockout.test.ts | 4414 |
+| MOUSE2-public-release/tests/critical/stabilization.test.ts | 1427 |
+| MOUSE2-public-release/tests/critical/stabilizationSupervisorRoutes.test.ts | 4636 |
+| MOUSE2-public-release/tests/critical/support/isolateDataDir.mjs | 1206 |
+| MOUSE2-public-release/tests/critical/support/removeAtExit.ts | 793 |
+| MOUSE2-public-release/tests/critical/support/routeHarness.ts | 8406 |
+| MOUSE2-public-release/tests/critical/tabsHavePanels.test.ts | 1257 |
+| MOUSE2-public-release/tests/critical/takeoffLimits.test.ts | 1182 |
+| MOUSE2-public-release/tests/critical/telemetryStream.test.ts | 5129 |
+| MOUSE2-public-release/tests/critical/telemetryStreamStatus.test.ts | 1473 |
+| MOUSE2-public-release/tests/critical/terminalParamRoutes.test.ts | 12046 |
+| MOUSE2-public-release/tests/critical/ttsCommand.test.ts | 1662 |
+| MOUSE2-public-release/tests/python/test_autopilot_version.py | 5353 |
+| MOUSE2-public-release/tests/python/test_bme688.py | 1293 |
+| MOUSE2-public-release/tests/python/test_bridge_command_flows.py | 25870 |
+| MOUSE2-public-release/tests/python/test_calibration_servo.py | 10665 |
+| MOUSE2-public-release/tests/python/test_firmware.py | 4521 |
+| MOUSE2-public-release/tests/python/test_follow_control_port.py | 8101 |
+| MOUSE2-public-release/tests/python/test_follow_controller.py | 29586 |
+| MOUSE2-public-release/tests/python/test_follow_geo.py | 8132 |
+| MOUSE2-public-release/tests/python/test_follow_reacquire.py | 7437 |
+| MOUSE2-public-release/tests/python/test_follow_tracker.py | 9508 |
+| MOUSE2-public-release/tests/python/test_gps_denied.py | 13092 |
+| MOUSE2-public-release/tests/python/test_hal_capabilities.py | 4203 |
+| MOUSE2-public-release/tests/python/test_link_share.py | 9663 |
+| MOUSE2-public-release/tests/python/test_lost_link_retrace.py | 3705 |
+| MOUSE2-public-release/tests/python/test_mission_fence_rally.py | 22274 |
+| MOUSE2-public-release/tests/python/test_mission_flows.py | 12568 |
+| MOUSE2-public-release/tests/python/test_motor_stream.py | 6870 |
+| MOUSE2-public-release/tests/python/test_owner_decisions_dec08.py | 7337 |
+| MOUSE2-public-release/tests/python/test_px4_bridges.py | 13515 |
+| MOUSE2-public-release/tests/python/test_px4_support.py | 11899 |
+| MOUSE2-public-release/tests/python/test_remote_link.py | 16381 |
+| MOUSE2-public-release/tests/python/test_runtime_bootstrap.py | 1940 |
+| MOUSE2-public-release/tests/python/test_signing.py | 5007 |
+| MOUSE2-public-release/tests/python/test_signing_rotation.py | 10376 |
+| MOUSE2-public-release/tests/python/test_stabilization_supervisor.py | 10551 |
+| MOUSE2-public-release/tests/python/test_telemetry_stream.py | 4458 |
+| MOUSE2-public-release/tests/python/test_vehicle_control.py | 20590 |
+| MOUSE2-public-release/tests/sitl/README.md | 39392 |
+| MOUSE2-public-release/tests/sitl/gps_denied_plan.ts | 776 |
+| MOUSE2-public-release/tests/sitl/lost_link_plan.ts | 1514 |
+| MOUSE2-public-release/tests/sitl/motor_autoland_driver.ts | 1804 |
+| MOUSE2-public-release/tests/sitl/motor_health_driver.ts | 1024 |
+| MOUSE2-public-release/tests/sitl/record_motor_outputs.py | 11212 |
+| MOUSE2-public-release/tests/sitl/replay_motor_outputs.ts | 3280 |
+| MOUSE2-public-release/tests/sitl/test_sitl_bridges.py | 20936 |
+| MOUSE2-public-release/tests/sitl/test_sitl_follow.py | 17333 |
+| MOUSE2-public-release/tests/sitl/test_sitl_follow_video_loss.py | 7680 |
+| MOUSE2-public-release/tests/sitl/test_sitl_frames.py | 30594 |
+| MOUSE2-public-release/tests/sitl/test_sitl_gps_denied.py | 18353 |
+| MOUSE2-public-release/tests/sitl/test_sitl_link_share.py | 7300 |
+| MOUSE2-public-release/tests/sitl/test_sitl_lost_link.py | 9576 |
+| MOUSE2-public-release/tests/sitl/test_sitl_lost_link_plane.py | 14429 |
+| MOUSE2-public-release/tests/sitl/test_sitl_lost_link_px4.py | 10897 |
+| MOUSE2-public-release/tests/sitl/test_sitl_motor_autoland.py | 14243 |
+| MOUSE2-public-release/tests/sitl/test_sitl_plane_lost_link.py | 16858 |
+| MOUSE2-public-release/tests/sitl/test_sitl_px4_follow.py | 16518 |
+| MOUSE2-public-release/tests/sitl/test_sitl_px4_gps_denied.py | 15714 |
+| MOUSE2-public-release/tests/sitl/test_sitl_px4_lost_link.py | 11973 |
+| MOUSE2-public-release/tests/sitl/test_sitl_px4_offboard_loss_hold.py | 6838 |
+| MOUSE2-public-release/tests/sitl/test_sitl_px4_signing.py | 9523 |
+| MOUSE2-public-release/tests/sitl/test_sitl_remote_link.py | 16987 |
+| MOUSE2-public-release/tests/sitl/test_sitl_server.py | 11805 |
+| MOUSE2-public-release/tests/sitl/test_sitl_signing.py | 4223 |
+| MOUSE2-public-release/tests/sitl/test_sitl_signing_rotation.py | 9443 |
+| MOUSE2-public-release/tests/sitl/test_sitl_stabilization.py | 14320 |
+| MOUSE2-public-release/tsconfig.json | 688 |
+| MOUSE2-public-release/vite-plugin-meta-images.ts | 2333 |
+| MOUSE2-public-release/vite.config.ts | 1976 |
+| MOUSE2-public-release/vitest.config.ts | 1296 |
+| README.md | 1774 |

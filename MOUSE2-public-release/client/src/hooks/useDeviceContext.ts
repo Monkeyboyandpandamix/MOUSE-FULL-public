@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { readStoredObject } from "@/lib/storedJson";
 
 export type DeviceEnvironment = "ground_controller" | "drone_onboard";
 
@@ -98,10 +99,19 @@ export function useDeviceContext(): DeviceContextState & {
     setCapabilities(caps);
   }, [environment]);
 
-  useEffect(() => {
-    fetch("/api/runtime-config")
-      .then((r) => r.json())
+  const runtimeConfigFetched = useRef(false);
+  const runtimeConfigRequest = useRef(0);
+
+  const loadRuntimeConfig = useCallback(() => {
+    const request = ++runtimeConfigRequest.current;
+    return fetch("/api/runtime-config")
+      .then((r) => {
+        // COV7-RTCFG: a 401 body is not a config; say so instead of reading it as "ground".
+        if (!r.ok) throw new Error(`runtime-config ${r.status}`);
+        return r.json();
+      })
       .then((config) => {
+        runtimeConfigFetched.current = true;
         const onboard = Boolean(config.isOnboard);
         setIsOnboard(onboard);
         if (onboard) {
@@ -114,9 +124,28 @@ export function useDeviceContext(): DeviceContextState & {
       })
       .catch((err) => console.warn("[useDeviceContext] runtime-config fetch failed:", err))
       .finally(() => {
-        setRuntimeConfigLoaded(true);
+        // An older request (sent before login) must not end the newer one's wait.
+        if (request === runtimeConfigRequest.current) setRuntimeConfigLoaded(true);
       });
   }, []);
+
+  useEffect(() => {
+    void loadRuntimeConfig();
+  }, [loadRuntimeConfig]);
+
+  // The route needs a session, so the fetch at mount fails on the login screen.
+  // Fetch again once the operator logs in, or an onboard Pi would never be
+  // detected (it showed drone selection until a reload).
+  useEffect(() => {
+    const onSessionChange = (e: Event) => {
+      const loggedIn = (e as CustomEvent<{ isLoggedIn?: boolean }>).detail?.isLoggedIn === true;
+      if (!loggedIn || runtimeConfigFetched.current) return;
+      setRuntimeConfigLoaded(false);
+      void loadRuntimeConfig();
+    };
+    window.addEventListener("session-change", onSessionChange);
+    return () => window.removeEventListener("session-change", onSessionChange);
+  }, [loadRuntimeConfig]);
 
   useEffect(() => {
     const saved = localStorage.getItem("mouse_device_context");
@@ -183,8 +212,7 @@ export function useDeviceContext(): DeviceContextState & {
   const setPeripheralMapping = useCallback((key: keyof PeripheralMapping, value: string) => {
     setPeripherals(prev => {
       const next = { ...prev, [key]: value };
-      const saved = localStorage.getItem("mouse_device_context");
-      const parsed = saved ? JSON.parse(saved) : {};
+      const parsed = readStoredObject("mouse_device_context") ?? {};
       localStorage.setItem("mouse_device_context", JSON.stringify({ ...parsed, peripherals: next }));
       return next;
     });

@@ -1,18 +1,17 @@
 import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, Polygon, useMap, Tooltip } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
-import { useEffect, useState, useCallback, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { MapErrorBoundary } from "@/components/map/MapErrorBoundary";
 
 // Default location - Burlington, NC
 const DEFAULT_LAT = 36.0957;
 const DEFAULT_LNG = -79.4378;
 
-import { Search, Map as MapIcon, Layers, ZoomIn, ZoomOut, RotateCcw, Crosshair, Plane, Battery, Signal, Radio, User, WifiOff } from "lucide-react";
+import { Search, Map as MapIcon, Layers, ZoomIn, ZoomOut, RotateCcw, Crosshair, Plane, User, WifiOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import type { Drone } from "@shared/schema";
@@ -38,6 +37,8 @@ interface Waypoint {
 
 import icon from "leaflet/dist/images/marker-icon.png";
 import iconShadow from "leaflet/dist/images/marker-shadow.png";
+import { mapTileSource } from "@/lib/mapTiles";
+import { MapKeyboardAccess } from "@/components/map/MapKeyboardAccess";
 
 let DefaultIcon = L.icon({
   iconUrl: icon,
@@ -66,16 +67,6 @@ const calculateCameraFootprint = (altitude: number): number => {
   return Math.round(altitude * 0.577);
 };
 
-// Calculate map zoom level based on drone altitude for optimal view
-const getOptimalZoom = (altitude: number): number => {
-  if (altitude < 10) return 19;
-  if (altitude < 30) return 18;
-  if (altitude < 50) return 17;
-  if (altitude < 100) return 16;
-  if (altitude < 200) return 15;
-  if (altitude < 500) return 14;
-  return 13;
-};
 
 // Dynamic drone icon based on status
 const createDroneIcon = (status: string, isSelected: boolean) => {
@@ -105,7 +96,7 @@ const createDroneIcon = (status: string, isSelected: boolean) => {
 
 const HomeIcon = L.divIcon({
   className: "bg-transparent",
-  html: `<div class="flex items-center justify-center w-6 h-6 bg-emerald-500 text-white rounded-sm border-2 border-white font-bold text-xs shadow-md">H</div>`,
+  html: `<div class="flex items-center justify-center w-6 h-6 bg-emerald-700 text-white rounded-sm border-2 border-white font-bold text-xs shadow-md">H</div>`,
   iconSize: [24, 24],
   iconAnchor: [12, 12],
 });
@@ -156,6 +147,11 @@ interface Aircraft {
 // Real ADS-B aircraft data - populated from actual receiver when connected
 // Empty by default until real data arrives from ADS-B receiver
 const defaultAircraft: Aircraft[] = [];
+
+// Default panel slots on the live map, from its top-left corner (see the
+// comment at <RegulatoryGeoJsonOverlay>): the search box is top-4 left-4 w-72 h-9.
+const MAP_FAA_PANEL_INSET = { x: 16, y: 60 };
+const MAP_ADSB_PANEL_POS = { x: 16 + 288 + 8, y: 60 };
 
 function ZoomControls({ dronePosition, operatorPosition }: { dronePosition?: [number, number] | null; operatorPosition?: [number, number] }) {
   const map = useMap();
@@ -294,6 +290,14 @@ function MapCenterPersist() {
   return null;
 }
 
+/** True for a usable map position: finite, in range, and not the (0, 0) "no fix" placeholder. */
+export function hasMapPosition(lat: unknown, lng: unknown): boolean {
+  if (typeof lat !== "number" || typeof lng !== "number") return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return false;
+  return !(lat === 0 && lng === 0);
+}
+
 export function MapInterface() {
   const { selectedDrone } = useAppState();
   const [currentLocation, setCurrentLocation] = useState<[number, number]>([DEFAULT_LAT, DEFAULT_LNG]);
@@ -310,12 +314,6 @@ export function MapInterface() {
   }, []);
   
   const position: [number, number] = currentLocation;
-  const flightPath: [number, number][] = [
-    currentLocation,
-    [currentLocation[0] + 0.0003, currentLocation[1] - 0.0003],
-    [currentLocation[0] + 0.0008, currentLocation[1] + 0.0002],
-    [currentLocation[0] + 0.0006, currentLocation[1] + 0.0012],
-  ];
 
   const [mapType, setMapType] = useState<'dark' | 'satellite' | 'street' | 'offline'>('dark');
   const [searchQuery, setSearchQuery] = useState("");
@@ -323,6 +321,8 @@ export function MapInterface() {
   const [searchResult, setSearchResult] = useState<{lat: number; lon: number; name: string} | null>(null);
   const [showAdsb, setShowAdsb] = useState(true);
   const [aircraft, setAircraft] = useState<Aircraft[]>(defaultAircraft);
+  // Set by the first ADS-B report; until then there is no traffic source at all.
+  const [adsbSourceSeen, setAdsbSourceSeen] = useState(false);
   const [liveTelemetryPosition, setLiveTelemetryPosition] = useState<[number, number] | null>(null);
   const [gpsDeniedNav, setGpsDeniedNav] = useState<{
     active: boolean;
@@ -339,7 +339,7 @@ export function MapInterface() {
   });
   
   // ADS-B panel drag state (using top/left positioning)
-  const [adsbPosition, setAdsbPosition] = useState({ x: 16, y: 200 });
+  const [adsbPosition, setAdsbPosition] = useState(MAP_ADSB_PANEL_POS);
   const [adsbDragging, setAdsbDragging] = useState(false);
   const [adsbDragOffset, setAdsbDragOffset] = useState({ x: 0, y: 0 });
   
@@ -419,7 +419,8 @@ export function MapInterface() {
   // Listen for real ADS-B data from receiver
   useEffect(() => {
     const handleAdsbUpdate = (e: CustomEvent<Aircraft[]>) => {
-      setAircraft(e.detail);
+      setAdsbSourceSeen(true);
+      setAircraft(Array.isArray(e.detail) ? e.detail : []);
     };
 
     window.addEventListener('adsb-update' as any, handleAdsbUpdate);
@@ -449,19 +450,8 @@ export function MapInterface() {
     return () => window.removeEventListener("gps-denied-position-update" as any, handleGpsDenied);
   }, []);
 
-  const getTileUrl = (): string | null => {
-    switch (mapType) {
-      case "satellite":
-        return "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
-      case "street":
-        return "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
-      case "offline":
-        return null; // No tiles when network-denied; positions, breadcrumbs, markers still work
-      case "dark":
-      default:
-        return "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
-    }
-  };
+  // No tiles when network-denied ("offline"); positions, breadcrumbs, markers still work.
+  const tiles = mapType === "offline" ? null : mapTileSource(mapType);
 
   const handleSearch = async () => {
     if (!searchQuery.trim()) return;
@@ -555,20 +545,54 @@ export function MapInterface() {
 
   return (
     <div className="w-full h-full relative z-0 bg-background group">
+      {/* Search Bar Overlay. Before the map in the DOM so Tab reaches it first, as it
+          is the first thing at the top-left (WCAG 2.4.3). z-[401], not 400: it now
+          comes before Leaflet's overlay pane (z 400) and must still paint above it. */}
+      <div className="absolute top-4 left-4 z-[401] w-72">
+        <div className="relative flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input aria-label="Search address or coords" 
+              placeholder="Search address or coords..." 
+              className="pl-8 bg-card/80 backdrop-blur-md border-border text-foreground"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+            />
+          </div>
+          <Button aria-label="Search" 
+            variant="secondary" 
+            size="icon" 
+            className="bg-card/80 backdrop-blur-md"
+            onClick={handleSearch}
+            disabled={isSearching}
+          >
+            <Search className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+
       <MapErrorBoundary>
       <MapContainer 
         center={position} 
         zoom={18} 
         scrollWheelZoom={true} 
+        // ZoomControls (right edge) replaces Leaflet's own +/-, which sat under the
+        // address search box: tabbable but hidden (WCAG 2.4.11).
+        zoomControl={false}
         className="w-full h-full"
         style={{ background: '#0f172a' }}
       >
-        {getTileUrl() && (
-          <TileLayer attribution='&copy; OpenStreetMap' url={getTileUrl()!} />
+        {tiles && (
+          <TileLayer key={mapType} attribution={tiles.attribution} url={tiles.url} className={tiles.className} />
         )}
+        <MapKeyboardAccess label="Live map" />
         <NoFlyZoneOverlay zones={noFlyZones} />
+        {/* Default slots on this map (WCAG 2.4.11, no panel starts over a control):
+            search box top-left, FAA panel under it, ADS-B to its right, camera
+            feed (VideoFeed) bottom, right of the FAA column. */}
         <RegulatoryGeoJsonOverlay 
-          controlClassName="top-20 left-4" 
+          defaultInset={MAP_FAA_PANEL_INSET}
           dronePosition={selectedDronePosition}
           operatorPosition={currentLocation}
         />
@@ -579,7 +603,7 @@ export function MapInterface() {
         
         {/* Search Result Marker */}
         {searchResult && (
-          <Marker position={[searchResult.lat, searchResult.lon]}>
+          <Marker title="Search result" position={[searchResult.lat, searchResult.lon]}>
             <Popup>
               <div className="text-sm max-w-xs">
                 <strong>Search Result</strong><br/>
@@ -591,10 +615,14 @@ export function MapInterface() {
         
         {/* All Connected Drones */}
         {allDrones.map((drone) => {
-          const hasPosition = drone.latitude && drone.longitude;
-          const dronePos: [number, number] = hasPosition 
-            ? [drone.latitude!, drone.longitude!] 
-            : position; // Fall back to current location for drones without position
+          // A drone with no fix is not drawn: it used to be placed at the
+          // operator's location, showing a vehicle where it is not known to be
+          // (and hiding the operator marker). 0 latitude or longitude alone is a
+          // real position; exactly (0, 0) is the "no fix" placeholder.
+          const hasPosition = hasMapPosition(drone.latitude, drone.longitude);
+          const dronePos: [number, number] = hasPosition
+            ? [drone.latitude as number, drone.longitude as number]
+            : position;
           const isSelected = drone.id === selectedDroneId;
           
           // Parse geofence data for this drone
@@ -609,7 +637,8 @@ export function MapInterface() {
           return (
             <div key={drone.id}>
               {/* Drone Marker */}
-              <Marker 
+              {hasPosition && (
+              <Marker title={`Drone ${drone.callsign}`} 
                 position={dronePos} 
                 icon={createDroneIcon(drone.status, isSelected)}
               >
@@ -702,6 +731,7 @@ export function MapInterface() {
                   </div>
                 </Popup>
               </Marker>
+              )}
               
               {/* Camera Footprint Visualization - shows camera field of view based on altitude */}
               {isSelected && drone.altitude && drone.altitude > 0 && hasPosition && (
@@ -763,7 +793,7 @@ export function MapInterface() {
 
         {/* Fallback: Show current position if no drones */}
         {allDrones.length === 0 && (
-          <Marker position={position} icon={DroneIcon}>
+          <Marker title="Drone" position={position} icon={DroneIcon}>
             <Popup>
               <div className="font-mono text-sm">
                 <strong>M.O.U.S.E GCS</strong><br/>
@@ -775,13 +805,13 @@ export function MapInterface() {
         )}
 
         {/* Home Position */}
-        <Marker position={currentLocation} icon={HomeIcon}>
+        <Marker title="Operator location" position={currentLocation} icon={HomeIcon}>
            <Popup>Home Point (Operator Location)</Popup>
         </Marker>
 
         {/* Mission Waypoints */}
         {missionWaypoints.map((wp, idx) => (
-          <Marker 
+          <Marker title={`Waypoint ${wp.order}`} 
             key={wp.id} 
             position={[wp.latitude, wp.longitude]} 
             icon={WaypointIcon(wp.order)}
@@ -806,7 +836,7 @@ export function MapInterface() {
         
         {/* ADS-B Aircraft */}
         {showAdsb && aircraft.map(ac => (
-          <Marker 
+          <Marker title={`Aircraft ${ac.callsign}`} 
             key={ac.id} 
             position={[ac.lat, ac.lon]} 
             icon={AircraftIcon(ac.heading, ac.threat)}
@@ -841,13 +871,14 @@ export function MapInterface() {
         {/* GPS-denied estimated position and breadcrumb trail */}
         {gpsDeniedNav.estimatedPosition && (
           <>
-            <Marker
+            <Marker title="Browser estimate (display only, not used by the vehicle)"
               position={[gpsDeniedNav.estimatedPosition.lat, gpsDeniedNav.estimatedPosition.lng]}
               icon={EstimatedNavIcon}
             >
               <Popup>
                 <div className="font-mono text-xs">
-                  <strong>GPS-Denied Navigation</strong><br />
+                  <strong>Browser position estimate</strong><br />
+                  Display only: the vehicle navigates on its own EKF sources.<br />
                   Mode: {gpsDeniedNav.method.toUpperCase()}<br />
                   Status: {gpsDeniedNav.active ? "ACTIVE" : "STANDBY"}<br />
                   {gpsDeniedNav.backtracing ? "Backtrace in progress" : "Estimating local pose"}
@@ -868,31 +899,6 @@ export function MapInterface() {
         )}
       </MapContainer>
       </MapErrorBoundary>
-
-      {/* Search Bar Overlay */}
-      <div className="absolute top-4 left-4 z-[400] w-72">
-        <div className="relative flex gap-2">
-          <div className="relative flex-1">
-            <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input 
-              placeholder="Search address or coords..." 
-              className="pl-8 bg-card/80 backdrop-blur-md border-border text-foreground"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-            />
-          </div>
-          <Button 
-            variant="secondary" 
-            size="icon" 
-            className="bg-card/80 backdrop-blur-md"
-            onClick={handleSearch}
-            disabled={isSearching}
-          >
-            <Search className="h-4 w-4" />
-          </Button>
-        </div>
-      </div>
 
       {/* Map Layer Controls */}
       <div className="absolute top-4 right-4 z-[400] flex flex-col gap-2">
@@ -955,7 +961,7 @@ export function MapInterface() {
             <span className="font-bold text-sm">ADS-B Traffic</span>
             <span className="text-[10px] text-muted-foreground">(drag)</span>
           </div>
-          <Switch 
+          <Switch aria-label="Show ADS-B traffic" 
             checked={showAdsb} 
             onCheckedChange={setShowAdsb}
             data-testid="switch-adsb-map"
@@ -963,9 +969,13 @@ export function MapInterface() {
           />
         </div>
         <div className="px-3 pb-3">
+        {/* "No source" must not read as "no traffic": nothing nearby is known
+            until an ADS-B receiver reports. */}
         {showAdsb && aircraft.length === 0 && (
-          <div className="text-xs text-muted-foreground italic py-2">
-            Awaiting ADS-B feed...
+          <div className="text-xs text-muted-foreground italic py-2" data-testid="text-adsb-status">
+            {adsbSourceSeen
+              ? "No aircraft reported by the ADS-B source"
+              : "No ADS-B source connected: nearby traffic is not shown"}
           </div>
         )}
         {showAdsb && aircraft.length > 0 && (

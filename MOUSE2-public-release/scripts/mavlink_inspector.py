@@ -31,6 +31,8 @@ def main():
     p.add_argument("--timeout", type=float, default=6.0)
     p.add_argument("--live", action="store_true")
     p.add_argument("--duration", type=float, default=2.0)
+    # HAL firmware detection: the heartbeat plus AUTOPILOT_VERSION, no snapshot sweep.
+    p.add_argument("--firmware", action="store_true")
     args = p.parse_args()
 
     mavutil = require_mavutil()
@@ -38,10 +40,11 @@ def main():
         conn_str = parse_connection(args.connection)
         if not conn_str:
             raise RuntimeError("Connection string required")
-        mav = mavutil.mavlink_connection(conn_str, autoreconnect=False)
+        from mavlink_common import LINK_ID_INSPECTOR, no_heartbeat_message, open_mavlink
+        mav = open_mavlink(mavutil, conn_str, link_id=LINK_ID_INSPECTOR)
         hb = mav.wait_heartbeat(timeout=args.timeout)
         if hb is None:
-            raise RuntimeError("No heartbeat received")
+            raise RuntimeError(no_heartbeat_message())
 
         snapshot = {
             "heartbeat": {
@@ -56,6 +59,18 @@ def main():
             "sysStatus": None,
             "receivedTypes": [],
         }
+
+        if args.firmware:
+            # Only a flight controller is asked (MAV_AUTOPILOT_INVALID = 8 is a GCS,
+            # camera or gimbal). No answer is not an error: the version is just unknown.
+            if int(hb.autopilot) == 8:
+                version, status = None, "no-autopilot-heartbeat"
+            else:
+                from mavlink_autopilot_version import request_autopilot_version
+                version, status = request_autopilot_version(
+                    mav, min(4.0, max(1.0, args.timeout / 2.0)), autopilot=int(hb.autopilot))
+            print(json.dumps({"success": True, "snapshot": snapshot, "autopilotVersion": version, "autopilotVersionStatus": status}))
+            return
 
         if args.live:
             duration = max(0.5, float(args.duration))

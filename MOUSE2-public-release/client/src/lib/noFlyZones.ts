@@ -236,14 +236,20 @@ export function planRouteAvoidingNoFlyZones(
     return null;
   }
 
+  // Detour points are the corners of a polygon drawn around each (buffered)
+  // circle. Corners on the circle itself would not work: every edge between
+  // two of them, and every line from outside to one of them, cuts the circle.
+  // A regular n-gon whose sides are tangent to the circle has its corners at
+  // r / cos(pi / n); 1% more keeps the sides clear of rounding.
+  const n = Math.max(6, Math.round(samples));
+  const cornerScale = 1.01 / Math.cos(Math.PI / n);
   const nodes: NoFlyPoint[] = [start, destination];
   for (const obstacle of obstacles) {
     const center = obstacle.center;
-    for (let i = 0; i < samples; i++) {
-      const angle = (Math.PI * 2 * i) / samples;
-      const local = toLocalMeters(center, center);
-      const x = local.x + Math.cos(angle) * obstacle.radius;
-      const y = local.y + Math.sin(angle) * obstacle.radius;
+    for (let i = 0; i < n; i++) {
+      const angle = (Math.PI * 2 * i) / n;
+      const x = Math.cos(angle) * obstacle.radius * cornerScale;
+      const y = Math.sin(angle) * obstacle.radius * cornerScale;
       const candidate = toLatLng(center, x, y);
       if (!pointInsideAnyObstacle(candidate)) {
         nodes.push(candidate);
@@ -251,15 +257,15 @@ export function planRouteAvoidingNoFlyZones(
     }
   }
 
-  const n = nodes.length;
-  const graph = Array.from({ length: n }, () => Array(n).fill(Number.POSITIVE_INFINITY));
+  const count = nodes.length;
+  const graph = Array.from({ length: count }, () => Array(count).fill(Number.POSITIVE_INFINITY));
 
   const segmentIsClear = (a: NoFlyPoint, b: NoFlyPoint) =>
     !obstacles.some((o) => segmentIntersectsCircle(a, b, o));
 
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < count; i++) {
     graph[i][i] = 0;
-    for (let j = i + 1; j < n; j++) {
+    for (let j = i + 1; j < count; j++) {
       if (segmentIsClear(nodes[i], nodes[j])) {
         const d = haversineDistanceMeters(nodes[i], nodes[j]);
         graph[i][j] = d;

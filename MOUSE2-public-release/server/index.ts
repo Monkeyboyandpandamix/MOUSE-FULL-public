@@ -1,6 +1,5 @@
-import express, { type Request, Response, NextFunction } from "express";
 import { serveStatic } from "./static";
-import { createServer } from "http";
+import { createApp, log } from "./app";
 import path from "path";
 import { spawn } from "child_process";
 import { existsSync, readFileSync } from "fs";
@@ -33,29 +32,7 @@ function loadEnvFile(filePath = ".env") {
 
 loadEnvFile();
 
-const app = express();
-const httpServer = createServer(app);
-
-declare module "http" {
-  interface IncomingMessage {
-    rawBody: unknown;
-  }
-}
-
-app.use(
-  express.json({
-    // Default is 100kb which is too small for legitimate payloads we accept,
-    // notably license-plate captures (cap 1.5MB base64) and small mission
-    // exports. Route-level Zod schemas still enforce their own per-field caps
-    // so this just raises the body-parser ceiling.
-    limit: "2mb",
-    verify: (req, _res, buf) => {
-      req.rawBody = buf;
-    },
-  }),
-);
-
-app.use(express.urlencoded({ extended: false, limit: "2mb" }));
+export { log };
 
 async function ensureRuntimeDependencies() {
   const runningInCloud =
@@ -67,7 +44,8 @@ async function ensureRuntimeDependencies() {
     return;
   }
 
-  const pythonExec = process.env.PYTHON_PATH ?? "python3";
+  // Check the interpreter the bridges will actually run (server/pythonEnv.ts).
+  const { PYTHON_EXEC: pythonExec } = await import("./pythonEnv");
   const scriptPath = path.resolve(process.cwd(), "scripts", "runtime_bootstrap.py");
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -77,7 +55,10 @@ async function ensureRuntimeDependencies() {
       resolve();
     };
 
-    const proc = spawn(pythonExec, [scriptPath], {
+    // Check-only unless the operator opts in: installing unpinned packages from
+    // PyPI on every start is a supply-chain risk and changes the interpreter.
+    const autoInstall = String(process.env.MOUSE_AUTO_INSTALL_PY_DEPS || "").trim() === "1";
+    const proc = spawn(pythonExec, autoInstall ? [scriptPath, "--install"] : [scriptPath], {
       cwd: process.cwd(),
       env: process.env,
     });
@@ -111,101 +92,19 @@ async function ensureRuntimeDependencies() {
   });
 }
 
-export function log(message: string, source = "express") {
-  const formattedTime = new Date().toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: true,
-  });
-
-  console.log(`${formattedTime} [${source}] ${message}`);
-}
-
-const SENSITIVE_LOG_KEY_RE = /pass(word)?|secret|token|auth|cookie|session|credential|api[-_]?key/i;
-
-function sanitizeLogPayload(value: unknown, depth = 0): unknown {
-  if (value == null) return value;
-  if (depth > 4) return "[truncated]";
-
-  if (Array.isArray(value)) {
-    if (value.length > 20) {
-      return [
-        ...value.slice(0, 20).map((item) => sanitizeLogPayload(item, depth + 1)),
-        `[+${value.length - 20} more]`,
-      ];
-    }
-    return value.map((item) => sanitizeLogPayload(item, depth + 1));
-  }
-
-  if (typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>);
-    const sanitized: Record<string, unknown> = {};
-    for (const [key, raw] of entries) {
-      if (SENSITIVE_LOG_KEY_RE.test(key)) {
-        sanitized[key] = "[redacted]";
-        continue;
-      }
-      sanitized[key] = sanitizeLogPayload(raw, depth + 1);
-    }
-    return sanitized;
-  }
-
-  if (typeof value === "string" && value.length > 500) {
-    return `${value.slice(0, 500)}...[truncated]`;
-  }
-
-  return value;
-}
-
-app.use((req, res, next) => {
-  const start = Date.now();
-  const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
-
-  res.on("finish", () => {
-    const duration = Date.now() - start;
-    if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      const shouldLogResponseBody =
-        process.env.NODE_ENV !== "production" &&
-        capturedJsonResponse &&
-        path !== "/api/auth/login" &&
-        path !== "/api/auth/session";
-      if (shouldLogResponseBody) {
-        const sanitized = sanitizeLogPayload(capturedJsonResponse);
-        const rendered = JSON.stringify(sanitized);
-        logLine += ` :: ${rendered.length > 1500 ? `${rendered.slice(0, 1500)}...[truncated]` : rendered}`;
-      }
-
-      log(logLine);
-    }
-  });
-
-  next();
-});
-
 (async () => {
   await ensureRuntimeDependencies();
-  // Run DB migrations before any DB access (needed for automation_recipes even when USE_DB is false)
-  const { runMigrations } = await import("./db/migrate");
-  runMigrations();
-  const { registerRoutes } = await import("./routes");
-  await registerRoutes(httpServer, app);
-
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
-
-    console.error("[express]", err);
-    res.status(status).json({ message });
-  });
+  // Register on DATA_DIR and warn if another server process already uses it:
+  // FileStorage collections are coordinated by a lock file, other state is not.
+  try {
+    const { registerDataDirProcess } = await import("./storage/dataDirLock");
+    const { resolveDataDir } = await import("./dataDir");
+    const useDb = process.env.USE_DB === "1" || process.env.USE_DB === "true";
+    registerDataDirProcess(resolveDataDir(), useDb ? "db" : "file");
+  } catch (error: any) {
+    log(`could not check for other processes on DATA_DIR: ${error?.message || error}`, "storage");
+  }
+  const { app, httpServer } = await createApp();
 
   // importantly only setup vite in development and after
   // setting up all the other routes so the catch-all route
@@ -223,8 +122,10 @@ app.use((req, res, next) => {
   const requestedPort = parseInt(process.env.PORT || "5000", 10);
   const portExplicitlySet = Boolean(process.env.PORT);
   const maxAutoPort = portExplicitlySet ? requestedPort : requestedPort + 20;
-  // Use 127.0.0.1 for Electron to avoid conflicts with Mac AirPlay on 0.0.0.0:5000
-  const host = process.env.ELECTRON_APP ? "127.0.0.1" : "0.0.0.0";
+  // HOST overrides the bind address (e.g. HOST=127.0.0.1 to keep a local or
+  // test instance off the network). Electron uses 127.0.0.1 to avoid conflicts
+  // with Mac AirPlay on 0.0.0.0:5000; otherwise all interfaces.
+  const host = String(process.env.HOST || "").trim() || (process.env.ELECTRON_APP ? "127.0.0.1" : "0.0.0.0");
 
   const startListening = (port: number) => {
     const onListenError = (error: any) => {
@@ -254,4 +155,33 @@ app.use((req, res, next) => {
   };
 
   startListening(requestedPort);
-})();
+
+  // SHUTDOWN-1: Electron and service managers send SIGTERM. Save runtime state,
+  // stop helper processes and close sockets before exiting.
+  const { runShutdownTasks } = await import("./shutdown");
+  let stopping = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (stopping) return;
+    stopping = true;
+    log(`${signal} received, shutting down`);
+    const force = setTimeout(() => process.exit(0), 6000);
+    force.unref();
+    void runShutdownTasks(4000).finally(() => {
+      httpServer.close(() => process.exit(0));
+      httpServer.closeAllConnections?.();
+    });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+})().catch((error: any) => {
+  // A server that failed to start (migration error, missing build, ...) must
+  // exit so Electron or the service manager sees it, not idle without listening.
+  console.error("[server] failed to start:", error?.stack || error);
+  process.exit(1);
+});
+
+// A promise rejected with no handler used to stop the whole server (Node's
+// default since v15), taking every telemetry stream and GCS heartbeat with it.
+process.on("unhandledRejection", (reason: any) => {
+  console.error("[server] unhandled promise rejection:", reason?.stack || reason);
+});

@@ -1,5 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import { cn } from "@/lib/utils";
+import { useState, useEffect, useRef } from "react";
 import { useTelemetry } from "@/contexts/TelemetryContext";
 
 interface TelemetryState {
@@ -11,8 +10,8 @@ interface TelemetryState {
   yaw: number;
   latitude: number;
   longitude: number;
-  batteryPercent: number;
-  batteryVoltage: number;
+  batteryPercent: number | null; // null until reported (UX-2)
+  batteryVoltage: number | null;
   gpsSatellites: number;
   gpsStatus: string;
   flightMode: string;
@@ -60,8 +59,8 @@ export function ARHudOverlay({ visible, gimbalPitch = -45, gimbalYaw = 0, detect
     yaw: 0,
     latitude: 0,
     longitude: 0,
-    batteryPercent: 100,
-    batteryVoltage: 16.8,
+    batteryPercent: null,
+    batteryVoltage: null,
     gpsSatellites: 0,
     gpsStatus: "no_fix",
     flightMode: "IDLE",
@@ -101,8 +100,8 @@ export function ARHudOverlay({ visible, gimbalPitch = -45, gimbalYaw = 0, detect
         yaw: att?.yaw ?? prev.yaw,
         latitude: pos?.lat ?? (data.latitude as number) ?? prev.latitude,
         longitude: pos?.lng ?? (data.longitude as number) ?? prev.longitude,
-        batteryPercent: (data.batteryPercent as number) ?? prev.batteryPercent,
-        batteryVoltage: (data.batteryVoltage as number) ?? prev.batteryVoltage,
+        batteryPercent: typeof data.batteryPercent === "number" && Number.isFinite(data.batteryPercent) ? data.batteryPercent : prev.batteryPercent,
+        batteryVoltage: typeof data.batteryVoltage === "number" && Number.isFinite(data.batteryVoltage) ? data.batteryVoltage : prev.batteryVoltage,
         gpsSatellites: (data.gpsSatellites as number) ?? prev.gpsSatellites,
         gpsStatus: (data.gpsStatus as string) ?? prev.gpsStatus,
         flightMode: (data.flightMode as string) ?? prev.flightMode,
@@ -138,10 +137,7 @@ export function ARHudOverlay({ visible, gimbalPitch = -45, gimbalYaw = 0, detect
     : 0;
 
   const headingNorm = ((heading % 360) + 360) % 360;
-  const battColor = batteryPercent > 50 ? "text-emerald-400" : batteryPercent > 20 ? "text-amber-400" : "text-red-400";
-  const gpsColor = gpsStatus === "3d_fix" ? "text-emerald-400" : gpsStatus === "2d_fix" ? "text-amber-400" : "text-red-400";
   const vsArrow = verticalSpeed > 0.3 ? "▲" : verticalSpeed < -0.3 ? "▼" : "—";
-  const vsColor = verticalSpeed > 0.3 ? "text-emerald-400" : verticalSpeed < -0.3 ? "text-amber-400" : "text-white/60";
 
   const compassLabels = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
   const compassTicks: { deg: number; label: string }[] = [];
@@ -307,8 +303,8 @@ export function ARHudOverlay({ visible, gimbalPitch = -45, gimbalYaw = 0, detect
           <text x={0} y={0} fill={gpsStatus === "3d_fix" ? "#00ff88" : gpsStatus === "2d_fix" ? "#ffaa00" : "#ff4444"} fontSize="10" textAnchor="end" fontFamily="monospace">
             GPS {gpsStatus === "3d_fix" ? "3D" : gpsStatus === "2d_fix" ? "2D" : "NO"} {gpsSatellites}★
           </text>
-          <text x={0} y={16} fill={batteryPercent > 50 ? "#00ff88" : batteryPercent > 20 ? "#ffaa00" : "#ff4444"} fontSize="10" textAnchor="end" fontFamily="monospace">
-            BAT {batteryPercent.toFixed(0)}% {batteryVoltage.toFixed(1)}V
+          <text x={0} y={16} fill={batteryPercent == null ? "#aaaaaa" : batteryPercent > 50 ? "#00ff88" : batteryPercent > 20 ? "#ffaa00" : "#ff4444"} fontSize="10" textAnchor="end" fontFamily="monospace" data-testid="hud-battery">
+            BAT {batteryPercent == null ? "--" : `${batteryPercent.toFixed(0)}%`} {batteryVoltage == null ? "" : `${batteryVoltage.toFixed(1)}V`}
           </text>
         </g>
 

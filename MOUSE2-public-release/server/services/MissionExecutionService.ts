@@ -47,12 +47,13 @@ export class MissionExecutionService {
     return getDb();
   }
 
-  createRun(record: Omit<MissionRunRecord, "id" | "createdAt" | "updatedAt">): MissionRunRecord {
-    const id = generateId();
+  createRun(record: Omit<MissionRunRecord, "id" | "createdAt" | "updatedAt"> & { id?: string }): MissionRunRecord {
+    // Keep the caller's id (the routes look runs up by it); generate one only when none is given.
+    const id = record.id || generateId();
     const now = new Date().toISOString();
     const r: MissionRunRecord = {
-      id,
       ...record,
+      id,
       createdAt: now,
       updatedAt: now,
       commandIds: record.commandIds ?? [],

@@ -1,4 +1,4 @@
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,11 +17,13 @@ import { MissionMap } from "@/components/map/MissionMap";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useNoFlyZones } from "@/hooks/useNoFlyZones";
 import { segmentIntersectsNoFlyZones } from "@/lib/noFlyZones";
-import type { NoFlyZone } from "@/lib/noFlyZones";
 import { FcConnectionBadge, useFcConnectionString } from "@/components/shared/FcConnectionBadge";
-import { missionsApi, waypointsApi } from "@/lib/api";
-import { reportApiError } from "@/lib/apiErrors";
+import { missionsApi, waypointsApi, type MissionRun } from "@/lib/api";
 import { useAppState } from "@/contexts/AppStateContext";
+import { areaPattern, corridorPattern } from "@/lib/missionPatterns";
+import { buildActionParams, parseWaypointAltitude, type ActionFields } from "@/lib/waypointParams";
+import { reportApiError } from "@/lib/apiErrors";
+import { clickOnEnterOrSpace } from "@/lib/a11y";
 
 interface Mission {
   id: string;
@@ -72,10 +74,8 @@ const WAYPOINT_ACTIONS = [
 ];
 
 export function MissionPlanningPanel() {
-  const { selectedDrone } = useAppState();
   const { hasPermission } = usePermissions();
   const canPlanMissions = hasPermission('mission_planning');
-  const canDeleteData = hasPermission('delete_flight_data');
   
   const queryClient = useQueryClient();
   const [selectedMission, setSelectedMission] = useState<string | null>(null);
@@ -165,81 +165,27 @@ export function MissionPlanningPanel() {
   });
   const [isExecuting, setIsExecuting] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  // The run this panel follows (from execute, polling or a restored run) and
+  // whether the execute request itself is still in flight (no run id yet).
+  const [activeRun, setActiveRun] = useState<MissionRun | null>(null);
+  const [startPending, setStartPending] = useState(false);
+  const { selectedDrone } = useAppState();
   const [syncBusy, setSyncBusy] = useState(false);
   const fcConnectionString = useFcConnectionString();
   const [overrideNoFlyRestrictions, setOverrideNoFlyRestrictions] = useState(false);
-  const [partTimeRestrictedZones, setPartTimeRestrictedZones] = useState<NoFlyZone[]>([]);
   const noFlyZones = useNoFlyZones();
 
   useEffect(() => {
-    let active = true;
-
-    const parsePartTimeRestrictions = async () => {
-      try {
-        const res = await fetch("/airspace/Part_Time_National_Security_UAS_Flight_Restrictions.geojson");
-        if (!res.ok) return;
-        const geojson = await res.json();
-        if (!active) return;
-
-        const now = new Date();
-        const features = Array.isArray(geojson?.features) ? geojson.features : [];
-        const zones: NoFlyZone[] = [];
-
-        for (const feature of features) {
-          const props = feature?.properties || {};
-          const alertTime = props.ALERTTIME ? new Date(props.ALERTTIME) : null;
-          const activeTime = props.ACTIVETIME ? new Date(props.ACTIVETIME) : alertTime;
-          const endTime = props.ENDTIME ? new Date(props.ENDTIME) : null;
-          const isActiveNow =
-            (!activeTime || activeTime <= now) &&
-            (!endTime || endTime >= now);
-
-          if (!isActiveNow) continue;
-
-          const id = String(props.FAA_ID || props.OBJECTID || `part-time-${zones.length + 1}`);
-          const name = String(props.Facility || props.Base || "Part-Time Restriction");
-          const geometry = feature?.geometry;
-
-          if (geometry?.type === "Polygon" && Array.isArray(geometry.coordinates?.[0])) {
-            const points = geometry.coordinates[0]
-              .map((coord: any) => {
-                if (!Array.isArray(coord) || coord.length < 2) return null;
-                return { lat: Number(coord[1]), lng: Number(coord[0]) };
-              })
-              .filter((p): p is { lat: number; lng: number } => Boolean(p && Number.isFinite(p.lat) && Number.isFinite(p.lng)));
-            if (points.length >= 3) {
-              zones.push({
-                id,
-                name: `${name} (Part-Time Active)`,
-                type: "polygon",
-                enabled: true,
-                action: "warn",
-                points,
-              });
-            }
-          }
-        }
-
-        setPartTimeRestrictedZones(zones);
-      } catch {
-        if (active) setPartTimeRestrictedZones([]);
-      }
-    };
-
-    void parsePartTimeRestrictions();
-    const timer = setInterval(() => {
-      void parsePartTimeRestrictions();
-    }, 5 * 60 * 1000);
-
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
-
-  useEffect(() => {
     const handleMissionUpdated = (e: Event) => {
-      const customEvent = e as CustomEvent<{ missionId?: string | number }>;
+      const customEvent = e as CustomEvent<{ missionId?: string | number; runId?: string }>;
+      // The server's mission_updated (relayed by TopBar) is run state: progress
+      // for the run this panel follows, not an edit. It must not switch the
+      // selected mission or announce an optimizer change on every poll.
+      if (customEvent.detail?.runId) {
+        const d = customEvent.detail as MissionRun & { runId: string };
+        setActiveRun((prev) => (prev && prev.id === d.runId ? { ...prev, ...d, id: d.runId } : prev));
+        return;
+      }
       if (customEvent.detail?.missionId) {
         setSelectedMission(String(customEvent.detail.missionId));
       }
@@ -333,15 +279,6 @@ export function MissionPlanningPanel() {
 
   const patchWaypointDirect = async (id: string, data: any) => waypointsApi.update(id, data);
 
-  const metersToLat = (meters: number) => meters / 111320;
-  const metersToLng = (meters: number, atLat: number) => meters / (111320 * Math.cos((atLat * Math.PI) / 180));
-
-  const rotateOffsetMeters = (eastMeters: number, northMeters: number, headingDeg: number) => {
-    const rad = (headingDeg * Math.PI) / 180;
-    const x = eastMeters * Math.cos(rad) - northMeters * Math.sin(rad);
-    const y = eastMeters * Math.sin(rad) + northMeters * Math.cos(rad);
-    return { east: x, north: y };
-  };
 
   const appendGeneratedWaypoints = async (
     points: Array<{ lat: number; lng: number }>,
@@ -349,7 +286,12 @@ export function MissionPlanningPanel() {
   ) => {
     if (!selectedMission || !points.length) return;
     const baseOrder = getNextWaypointOrder();
-    const targetAltitude = parseFloat(coordAlt) || 50;
+    const altitudeCheck = parseWaypointAltitude(coordAlt);
+    if (!altitudeCheck.ok) {
+      toast.error(altitudeCheck.error);
+      return;
+    }
+    const targetAltitude = altitudeCheck.value;
     for (let i = 0; i < points.length; i++) {
       await createWaypointDirect({
         missionId: selectedMission,
@@ -377,67 +319,19 @@ export function MissionPlanningPanel() {
     const spacing = Math.max(5, Number(generatorLaneSpacing) || 30);
     const heading = Number(generatorHeading) || 0;
     const home = { lat: selectedMissionData.homeLatitude, lng: selectedMissionData.homeLongitude };
-    const output: Array<{ lat: number; lng: number }> = [];
+    let output: Array<{ lat: number; lng: number }>;
 
     if (generatorType === "corridor") {
       if (orderedWaypoints.length < 2) {
         toast.error("Corridor generation requires at least 2 existing waypoints");
         return;
       }
-      const half = Math.max(5, Number(corridorWidth) || 40) / 2;
-      for (let i = 0; i < orderedWaypoints.length - 1; i++) {
-        const a = { lat: orderedWaypoints[i].latitude, lng: orderedWaypoints[i].longitude };
-        const b = { lat: orderedWaypoints[i + 1].latitude, lng: orderedWaypoints[i + 1].longitude };
-        const dy = b.lat - a.lat;
-        const dx = b.lng - a.lng;
-        const mag = Math.hypot(dx, dy) || 1;
-        const nx = -dy / mag;
-        const ny = dx / mag;
-        const dLat = metersToLat(half * ny);
-        const dLng = metersToLng(half * nx, a.lat);
-        output.push({ lat: a.lat + dLat, lng: a.lng + dLng });
-        output.push({ lat: a.lat - dLat, lng: a.lng - dLng });
-      }
-      const last = orderedWaypoints[orderedWaypoints.length - 1];
-      output.push({ lat: last.latitude, lng: last.longitude });
+      output = corridorPattern(
+        orderedWaypoints.map((wp) => ({ lat: wp.latitude, lng: wp.longitude })),
+        Math.max(5, Number(corridorWidth) || 40),
+      );
     } else {
-      const lanes = Math.max(2, Math.ceil(width / spacing));
-      const xStart = -width / 2;
-      const yStart = -height / 2;
-      for (let i = 0; i <= lanes; i++) {
-        const x = xStart + i * spacing;
-        const up = i % 2 === 0;
-        const y1 = yStart;
-        const y2 = yStart + height;
-        const p1 = rotateOffsetMeters(x, up ? y1 : y2, heading);
-        const p2 = rotateOffsetMeters(x, up ? y2 : y1, heading);
-        output.push({
-          lat: home.lat + metersToLat(p1.north),
-          lng: home.lng + metersToLng(p1.east, home.lat),
-        });
-        output.push({
-          lat: home.lat + metersToLat(p2.north),
-          lng: home.lng + metersToLng(p2.east, home.lat),
-        });
-      }
-      if (generatorType === "grid") {
-        const crossHeading = heading + 90;
-        for (let i = 0; i <= Math.max(2, Math.ceil(height / spacing)); i++) {
-          const y = yStart + i * spacing;
-          const left = -width / 2;
-          const right = width / 2;
-          const p1 = rotateOffsetMeters(left, y, crossHeading);
-          const p2 = rotateOffsetMeters(right, y, crossHeading);
-          output.push({
-            lat: home.lat + metersToLat(p1.north),
-            lng: home.lng + metersToLng(p1.east, home.lat),
-          });
-          output.push({
-            lat: home.lat + metersToLat(p2.north),
-            lng: home.lng + metersToLng(p2.east, home.lat),
-          });
-        }
-      }
+      output = areaPattern({ home, width, height, spacing, heading, grid: generatorType === "grid" });
     }
 
     if (!output.length) {
@@ -558,147 +452,133 @@ export function MissionPlanningPanel() {
         : { lat: selectedMissionData.homeLatitude, lng: selectedMissionData.homeLongitude };
     const destination = { lat, lng };
 
-    const targetAltitude = parseFloat(coordAlt) || 50;
-
-    // Optimistic feedback so the click feels responsive.
-    const pendingToastId = toast.loading("Adding waypoint…");
-
-    // If the operator already authorized a no-fly override, skip the network roundtrip
-    // entirely (the airspace check would only block, never approve, on success).
-    let directPathCrossesRestricted = false;
-    if (!overrideNoFlyRestrictions) {
-      const minLat = Math.min(startPoint.lat, destination.lat) - 0.05;
-      const maxLat = Math.max(startPoint.lat, destination.lat) + 0.05;
-      const minLng = Math.min(startPoint.lng, destination.lng) - 0.05;
-      const maxLng = Math.max(startPoint.lng, destination.lng) + 0.05;
-      const bbox = `${minLng},${minLat},${maxLng},${maxLat}`;
-
-      // Fetch live + static restricted airspace in parallel (was sequential, ~2x faster).
-      // Each fetch is bounded by a 1.5s timeout so a slow upstream can't stall the click.
-      // We track failure separately from "no zones returned" so the safety-stop below still
-      // fires when the live provider is genuinely unreachable AND no fallback data exists.
-      const fetchWithTimeout = async (url: string, ms: number) => {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), ms);
-        try {
-          const r = await fetch(url, { signal: ctrl.signal });
-          return { resp: r, failed: !r.ok };
-        } catch {
-          return { resp: null as Response | null, failed: true };
-        } finally {
-          clearTimeout(timer);
-        }
-      };
-      const [liveResult, staticResult] = await Promise.all([
-        fetchWithTimeout(`/api/airspace/restricted?bbox=${bbox}`, 1500),
-        fetchWithTimeout(`/api/airspace/static-restricted?bbox=${bbox}`, 1500),
-      ]);
-      const liveData = liveResult.resp && liveResult.resp.ok ? await liveResult.resp.json().catch(() => null) : null;
-      const liveZones = Array.isArray(liveData?.zones) ? liveData.zones : [];
-      const staticData = staticResult.resp && staticResult.resp.ok ? await staticResult.resp.json().catch(() => null) : null;
-      const staticZones = Array.isArray(staticData?.zones) ? staticData.zones : [];
-      const effectiveZones = [...noFlyZones, ...partTimeRestrictedZones, ...staticZones, ...liveZones];
-
-      // Safety stop: if the live restricted-airspace provider call failed and we have no
-      // cached/static zones to evaluate against, abort routing rather than silently allow it.
-      if (liveResult.failed && effectiveZones.length === 0) {
-        toast.dismiss(pendingToastId);
-        toast.error("Restricted-airspace provider unavailable. Routing aborted for safety.");
-        return;
-      }
-
-      directPathCrossesRestricted = segmentIntersectsNoFlyZones(startPoint, destination, effectiveZones);
-      if (directPathCrossesRestricted) {
-        toast.dismiss(pendingToastId);
-        toast.error("Route blocked by restricted/no-fly airspace. Enable 'Override Restrictions' to continue.");
-        return;
-      }
+    const altitudeCheck = parseWaypointAltitude(coordAlt);
+    if (!altitudeCheck.ok) {
+      toast.error(altitudeCheck.error);
+      return;
     }
-
-    const pointsToCreate = [destination];
-    const baseOrder = getNextWaypointOrder();
-
-    for (let idx = 0; idx < pointsToCreate.length; idx++) {
-      const point = pointsToCreate[idx];
-      const isFinal = idx === pointsToCreate.length - 1;
-      const actionParams: Record<string, any> =
-        isFinal && selectedAction === "hover"
-          ? { hoverTime: parseInt(hoverTime) }
-          : isFinal && selectedAction === "patrol"
-            ? { patrolRadius: parseInt(patrolRadius) }
-            : isFinal && selectedAction === "alert"
-              ? { message: "Waypoint reached" }
-              : isFinal && selectedAction === "do_set_roi"
-                ? { roiLat: parseFloat(roiLat), roiLng: parseFloat(roiLng) }
-              : isFinal && selectedAction === "do_set_servo"
-                ? { servoChannel: parseInt(servoChannel), servoPwm: parseInt(servoPwm) }
-                : isFinal && selectedAction === "do_change_speed"
-                  ? { speedMps: parseFloat(speedOverride) }
-                  : isFinal && selectedAction === "do_set_cam_trig_dist"
-                    ? { distanceM: parseFloat(camTrigDistanceM) }
-                    : isFinal && selectedAction === "do_mount_control"
-                      ? { pitchDeg: parseFloat(mountPitchDeg), rollDeg: parseFloat(mountRollDeg), yawDeg: parseFloat(mountYawDeg) }
-                      : isFinal && selectedAction === "do_set_home"
-                        ? { useCurrent: 0, homeLat: parseFloat(homeLat), homeLng: parseFloat(homeLng), homeAlt: parseFloat(homeAlt) }
-                        : isFinal && selectedAction === "do_jump"
-                          ? { targetSeq: parseInt(jumpTargetSeq), repeatCount: parseInt(jumpRepeat) }
-                  : isFinal && selectedAction === "condition_delay"
-                    ? { delaySec: parseInt(conditionDelaySec) }
-                    : isFinal && selectedAction === "condition_yaw"
-                      ? { yawDeg: parseFloat(conditionYawDeg) }
-                      : isFinal && selectedAction === "condition_distance"
-                        ? { distanceM: parseFloat(conditionDistanceM) }
-                        : isFinal && selectedAction === "condition_change_alt"
-                          ? { rateMps: 1, targetAltM: parseFloat(conditionAltM), frame: altitudeFrame }
-                          : isFinal && selectedAction === "custom_command"
-                            ? {
-                                command: parseInt(customCommand),
-                                param1: parseFloat(customP1),
-                                param2: parseFloat(customP2),
-                                param3: parseFloat(customP3),
-                                param4: parseFloat(customP4),
-                                param5: parseFloat(customP5),
-                                param6: parseFloat(customP6),
-                                param7: parseFloat(customP7),
-                              }
-              : {
-                  altitudeFrame,
-                  terrainFollow,
-                };
-
-      if (isFinal) {
-        actionParams.altitudeFrame = altitudeFrame;
-        actionParams.terrainFollow = terrainFollow;
-      }
-
-      await createWaypointDirect({
-        missionId: selectedMission,
-        order: baseOrder + idx,
-        latitude: point.lat,
-        longitude: point.lng,
-        altitude: targetAltitude,
-        speed: 5,
-        action: isFinal ? selectedAction : "flythrough",
-        actionParams,
-        address: isFinal ? address || null : null,
-      });
-    }
-
-    queryClient.invalidateQueries({ queryKey: ["/api/missions", selectedMission, "waypoints"] });
-
-    if (overrideNoFlyRestrictions && directPathCrossesRestricted) {
-      toast.warning("Route override active: direct path enters no-fly airspace.");
+    const targetAltitude = altitudeCheck.value;
+    const newCount = orderedWaypoints.length + 1;
+    const fields: ActionFields = {
+      hoverTime, patrolRadius, servoChannel, servoPwm, speedOverride, roiLat, roiLng, camTrigDistanceM,
+      mountPitchDeg, mountRollDeg, mountYawDeg, homeLat, homeLng, homeAlt, jumpTargetSeq, jumpRepeat,
+      conditionDelaySec, conditionYawDeg, conditionDistanceM, conditionAltM, customCommand,
+      customP1, customP2, customP3, customP4, customP5, customP6, customP7,
+    };
+    const finalParams = buildActionParams(selectedAction, fields, { index: newCount, count: newCount });
+    if (!finalParams.ok) {
+      toast.error(finalParams.error);
       return;
     }
 
-    toast.success("Waypoint added");
+    // Optimistic feedback so the click feels responsive.
+    const pendingToastId = toast.loading("Adding waypoint…");
+    // sonner never closes a loading toast by itself: close it on every way out
+    // (each map click used to leave one more "Adding waypoint…" spinner).
+    try {
+      // If the operator already authorized a no-fly override, skip the network roundtrip
+      // entirely (the airspace check would only block, never approve, on success).
+      let directPathCrossesRestricted = false;
+      if (!overrideNoFlyRestrictions) {
+        const minLat = Math.min(startPoint.lat, destination.lat) - 0.05;
+        const maxLat = Math.max(startPoint.lat, destination.lat) + 0.05;
+        const minLng = Math.min(startPoint.lng, destination.lng) - 0.05;
+        const maxLng = Math.max(startPoint.lng, destination.lng) + 0.05;
+        const bbox = `${minLng},${minLat},${maxLng},${maxLat}`;
+
+        // Fetch live + static restricted airspace in parallel (was sequential, ~2x faster).
+        // Each fetch is bounded by a 1.5s timeout so a slow upstream can't stall the click.
+        // We track failure separately from "no zones returned" so the safety-stop below still
+        // fires when the live provider is genuinely unreachable AND no fallback data exists.
+        const fetchWithTimeout = async (url: string, ms: number) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), ms);
+          try {
+            const r = await fetch(url, { signal: ctrl.signal });
+            return { resp: r, failed: !r.ok };
+          } catch {
+            return { resp: null as Response | null, failed: true };
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+        const [liveResult, staticResult] = await Promise.all([
+          fetchWithTimeout(`/api/airspace/restricted?bbox=${bbox}`, 1500),
+          // FAA restrictions (security layers, active part-time, TFRs): the server may
+          // query the FAA live, so allow longer; it falls back to saved copies itself.
+          fetchWithTimeout(`/api/airspace/static-restricted?bbox=${bbox}`, 15000),
+        ]);
+        const liveData = liveResult.resp && liveResult.resp.ok ? await liveResult.resp.json().catch(() => null) : null;
+        const liveZones = Array.isArray(liveData?.zones) ? liveData.zones : [];
+        const staticData = staticResult.resp && staticResult.resp.ok ? await staticResult.resp.json().catch(() => null) : null;
+        const staticZones = Array.isArray(staticData?.zones) ? staticData.zones : [];
+        const effectiveZones = [...noFlyZones, ...staticZones, ...liveZones];
+
+        // Safety stop: without the FAA restrictions the route cannot be checked.
+        if (staticResult.failed) {
+          toast.error("FAA restricted-airspace data unavailable. Routing aborted for safety.");
+          return;
+        }
+
+        // Safety stop: if the live restricted-airspace provider call failed and we have no
+        // cached/static zones to evaluate against, abort routing rather than silently allow it.
+        if (liveResult.failed && effectiveZones.length === 0) {
+          toast.error("Restricted-airspace provider unavailable. Routing aborted for safety.");
+          return;
+        }
+
+        directPathCrossesRestricted = segmentIntersectsNoFlyZones(startPoint, destination, effectiveZones);
+        if (directPathCrossesRestricted) {
+          toast.error("Route blocked by restricted/no-fly airspace. Enable 'Override Restrictions' to continue.");
+          return;
+        }
+      }
+
+      const pointsToCreate = [destination];
+      const baseOrder = getNextWaypointOrder();
+
+      for (let idx = 0; idx < pointsToCreate.length; idx++) {
+        const point = pointsToCreate[idx];
+        const isFinal = idx === pointsToCreate.length - 1;
+        const actionParams: Record<string, any> = isFinal
+          ? { ...finalParams.params }
+          : { altitudeFrame, terrainFollow };
+
+        if (isFinal) {
+          actionParams.altitudeFrame = altitudeFrame;
+          actionParams.terrainFollow = terrainFollow;
+        }
+
+        await createWaypointDirect({
+          missionId: selectedMission,
+          order: baseOrder + idx,
+          latitude: point.lat,
+          longitude: point.lng,
+          altitude: targetAltitude,
+          speed: 5,
+          action: isFinal ? selectedAction : "flythrough",
+          actionParams,
+          address: isFinal ? address || null : null,
+        });
+      }
+
+      queryClient.invalidateQueries({ queryKey: ["/api/missions", selectedMission, "waypoints"] });
+
+      if (overrideNoFlyRestrictions && directPathCrossesRestricted) {
+        toast.warning("Route override active: direct path enters no-fly airspace.");
+        return;
+      }
+
+      toast.success("Waypoint added");
+    } finally {
+      toast.dismiss(pendingToastId);
+    }
   }, [
     selectedMission,
     selectedMissionData,
     orderedWaypoints,
     coordAlt,
     noFlyZones,
-    partTimeRestrictedZones,
     overrideNoFlyRestrictions,
     selectedAction,
     hoverTime,
@@ -858,46 +738,21 @@ export function MissionPlanningPanel() {
   const saveEditWaypoint = () => {
     if (!editingWaypoint) return;
     
-    const actionParams: Record<string, any> = editWaypointData.action === 'hover' 
-      ? { hoverTime: parseInt(editWaypointData.hoverTime) }
-      : editWaypointData.action === 'patrol' 
-        ? { patrolRadius: parseInt(editWaypointData.patrolRadius) }
-        : editWaypointData.action === 'alert' 
-          ? { message: 'Waypoint reached' } 
-          : editWaypointData.action === 'do_set_servo'
-            ? { servoChannel: parseInt(editWaypointData.servoChannel), servoPwm: parseInt(editWaypointData.servoPwm) }
-            : editWaypointData.action === 'do_change_speed'
-              ? { speedMps: parseFloat(editWaypointData.speedOverride) }
-              : editWaypointData.action === 'do_set_roi'
-                ? { roiLat: parseFloat(editWaypointData.roiLat), roiLng: parseFloat(editWaypointData.roiLng) }
-              : editWaypointData.action === 'do_set_cam_trig_dist'
-                ? { distanceM: parseFloat(editWaypointData.camTrigDistanceM) }
-              : editWaypointData.action === 'do_mount_control'
-                ? { pitchDeg: parseFloat(editWaypointData.mountPitchDeg), rollDeg: parseFloat(editWaypointData.mountRollDeg), yawDeg: parseFloat(editWaypointData.mountYawDeg) }
-              : editWaypointData.action === 'do_set_home'
-                ? { useCurrent: 0, homeLat: parseFloat(editWaypointData.homeLat), homeLng: parseFloat(editWaypointData.homeLng), homeAlt: parseFloat(editWaypointData.homeAlt) }
-              : editWaypointData.action === 'do_jump'
-                ? { targetSeq: parseInt(editWaypointData.jumpTargetSeq), repeatCount: parseInt(editWaypointData.jumpRepeat) }
-              : editWaypointData.action === 'condition_delay'
-                ? { delaySec: parseInt(editWaypointData.conditionDelaySec) }
-                : editWaypointData.action === 'condition_yaw'
-                  ? { yawDeg: parseFloat(editWaypointData.conditionYawDeg) }
-                : editWaypointData.action === 'condition_distance'
-                  ? { distanceM: parseFloat(editWaypointData.conditionDistanceM) }
-                : editWaypointData.action === 'condition_change_alt'
-                  ? { rateMps: 1, targetAltM: parseFloat(editWaypointData.conditionAltM), frame: editWaypointData.altitudeFrame }
-                : editWaypointData.action === 'custom_command'
-                  ? {
-                      command: parseInt(editWaypointData.customCommand),
-                      param1: parseFloat(editWaypointData.customP1),
-                      param2: parseFloat(editWaypointData.customP2),
-                      param3: parseFloat(editWaypointData.customP3),
-                      param4: parseFloat(editWaypointData.customP4),
-                      param5: parseFloat(editWaypointData.customP5),
-                      param6: parseFloat(editWaypointData.customP6),
-                      param7: parseFloat(editWaypointData.customP7),
-                    }
-          : {};
+    const altitudeCheck = parseWaypointAltitude(String(editWaypointData.altitude));
+    if (!altitudeCheck.ok) {
+      toast.error(altitudeCheck.error);
+      return;
+    }
+    const position = orderedWaypoints.findIndex((wp) => wp.id === editingWaypoint.id) + 1;
+    const built = buildActionParams(editWaypointData.action, editWaypointData, {
+      index: position || orderedWaypoints.length,
+      count: orderedWaypoints.length,
+    });
+    if (!built.ok) {
+      toast.error(built.error);
+      return;
+    }
+    const actionParams: Record<string, any> = { ...built.params };
     actionParams.altitudeFrame = editWaypointData.altitudeFrame;
     actionParams.terrainFollow = editWaypointData.terrainFollow;
     
@@ -905,7 +760,7 @@ export function MissionPlanningPanel() {
       {
         id: editingWaypoint.id,
         data: {
-          altitude: parseFloat(editWaypointData.altitude) || editingWaypoint.altitude,
+          altitude: altitudeCheck.value,
           action: editWaypointData.action,
           address: editWaypointData.address || null,
           actionParams
@@ -934,9 +789,11 @@ export function MissionPlanningPanel() {
     }
 
     setIsExecuting(true);
+    setStartPending(true);
     try {
       const data = await missionsApi.execute(selectedMissionData.id, {
         connectionString: fcConnectionString,
+        ...(selectedDrone?.id != null ? { droneId: String(selectedDrone.id) } : {}),
         armBeforeStart: false,
         routePolicy: {
           overrideNoFlyRestrictions,
@@ -946,15 +803,53 @@ export function MissionPlanningPanel() {
         throw new Error(data?.run?.error || "Mission execution failed");
       }
       setActiveRunId(data.run.id);
-      toast.success(`Executing mission: ${selectedMissionData.name}`, {
-        description: `${waypoints.length} waypoints uploaded and AUTO mode acknowledged.`,
-      });
+      setActiveRun(data.run);
+      if (data.pending) {
+        // 202: the start command timed out; the server keeps waiting for the
+        // vehicle's answer and updates the run (polled below).
+        toast.info(`Mission start sent: ${selectedMissionData.name}`, {
+          description: `${waypoints.length} waypoints uploaded. The vehicle has not confirmed the start yet; the run status below follows it.`,
+        });
+      } else {
+        toast.success(`Executing mission: ${selectedMissionData.name}`, {
+          description: `${waypoints.length} waypoints uploaded; the vehicle acknowledged the mission start.`,
+        });
+      }
     } catch (error) {
       setIsExecuting(false);
       setActiveRunId(null);
+      setActiveRun(null);
       reportApiError(error, "Mission execution failed");
+    } finally {
+      setStartPending(false);
     }
   };
+
+  // RUN-RESTORE: a run keeps going on the server when this panel is reloaded or
+  // reopened. Pick up the active run on this drone's link so it can be followed
+  // and stopped from here.
+  useEffect(() => {
+    if (!fcConnectionString || activeRunId || startPending) return;
+    let cancelled = false;
+    missionsApi
+      .listRuns({ active: true, connectionString: fcConnectionString, limit: 1 })
+      .then((data) => {
+        const run = Array.isArray(data?.runs) ? data.runs[0] : undefined;
+        if (cancelled || !run?.id) return;
+        setActiveRunId(run.id);
+        setActiveRun(run);
+        setIsExecuting(true);
+        if (run.missionId) setSelectedMission((prev) => prev ?? String(run.missionId));
+      })
+      .catch(() => {
+        // No restore is not an error the operator can act on; a later reload retries.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Only when the link changes: a run this panel starts sets activeRunId itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fcConnectionString]);
 
   const stopMission = async () => {
     if (!activeRunId) {
@@ -966,6 +861,7 @@ export function MissionPlanningPanel() {
       if (!data?.success) throw new Error("Failed to stop mission");
       setIsExecuting(false);
       setActiveRunId(null);
+      setActiveRun(null);
       toast.info("Mission stop acknowledged");
     } catch (error) {
       reportApiError(error, "Failed to stop mission");
@@ -986,15 +882,18 @@ export function MissionPlanningPanel() {
           if (pollFailures >= 6) {
             setIsExecuting(false);
             setActiveRunId(null);
+            setActiveRun(null);
             toast.error("Mission monitoring lost after repeated failures. Check mission state and reconnect.");
           }
           return;
         }
         pollFailures = 0;
+        setActiveRun(data.run);
         const status = String(data.run.status || "");
         if (status === "failed" || status === "stopped" || status === "completed") {
           setIsExecuting(false);
           setActiveRunId(null);
+          setActiveRun(null);
           if (status === "failed") {
             toast.error(data.run.error || "Mission execution failed");
           } else if (status === "completed") {
@@ -1011,6 +910,7 @@ export function MissionPlanningPanel() {
         if (pollFailures >= 6) {
           setIsExecuting(false);
           setActiveRunId(null);
+          setActiveRun(null);
           toast.error("Mission monitoring lost after repeated failures. Check mission state and reconnect.");
         }
       }
@@ -1078,11 +978,16 @@ export function MissionPlanningPanel() {
 
       // Replace local mission waypoints with downloaded sequence
       for (const wp of orderedWaypoints) {
-        await fetch(`/api/waypoints/${wp.id}`, { method: "DELETE" });
+        const del = await fetch(`/api/waypoints/${wp.id}`, { method: "DELETE" });
+        if (!del.ok && del.status !== 404) {
+          const err = await del.json().catch(() => ({}));
+          throw new Error(err?.error || `Could not clear the local mission (${del.status}); nothing was replaced`);
+        }
       }
       for (let i = 0; i < list.length; i++) {
         const wp = list[i];
-        await fetch("/api/waypoints", {
+        const altitude = Number(wp.altitude ?? 50);
+        const saved = await fetch("/api/waypoints", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1090,13 +995,18 @@ export function MissionPlanningPanel() {
             order: i + 1,
             latitude: Number(wp.lat),
             longitude: Number(wp.lng),
-            altitude: Number(wp.altitude || 50),
+            altitude: Number.isFinite(altitude) ? altitude : 50,
             speed: 5,
             action: String(wp.action || "flythrough"),
             actionParams: wp.actionParams || {},
             address: null,
           }),
         });
+        if (!saved.ok) {
+          const err = await saved.json().catch(() => ({}));
+          queryClient.invalidateQueries({ queryKey: ["/api/missions", selectedMission, "waypoints"] });
+          throw new Error(`Saved ${i} of ${list.length} downloaded waypoints, then: ${err?.error || saved.status}. The local mission is incomplete.`);
+        }
       }
       queryClient.invalidateQueries({ queryKey: ["/api/missions", selectedMission, "waypoints"] });
       toast.success(`Downloaded ${list.length} waypoints from FC`);
@@ -1189,38 +1099,44 @@ export function MissionPlanningPanel() {
       {/* Mission List Sidebar */}
       <div className="w-72 border-r border-border bg-card/50 flex flex-col shrink-0">
         <div className="p-3 border-b border-border">
-          <h3 className="font-bold font-sans text-sm mb-2">Flight Missions</h3>
+          <h2 className="font-bold font-sans text-sm mb-2">Flight Missions</h2>
           <Button className="w-full" size="sm" onClick={() => {
-            // Use current location or default to Burlington, NC
-            if (navigator.geolocation) {
-              navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                  createMission.mutate({
-                    name: `Mission ${missions.length + 1}`,
-                    description: "New mission",
-                    homeLatitude: pos.coords.latitude,
-                    homeLongitude: pos.coords.longitude,
-                    homeAltitude: 0,
-                  });
-                },
-                () => {
-                  createMission.mutate({
-                    name: `Mission ${missions.length + 1}`,
-                    description: "New mission",
-                    homeLatitude: 36.0957,
-                    homeLongitude: -79.4378,
-                    homeAltitude: 0,
-                  });
-                }
-              );
-            } else {
+            // The mission home is used for rally upload and as the start of the
+            // route and no-fly checks, so it must be a real place: this device's
+            // location, else the base location saved in Settings. Never a
+            // silent placeholder.
+            const create = (lat: number, lng: number, source: string) => {
               createMission.mutate({
                 name: `Mission ${missions.length + 1}`,
                 description: "New mission",
-                homeLatitude: 36.0957,
-                homeLongitude: -79.4378,
+                homeLatitude: lat,
+                homeLongitude: lng,
                 homeAltitude: 0,
               });
+              toast.info(`Mission home set from ${source}. Check it on the map before flying.`);
+            };
+            const fromBase = () => {
+              try {
+                const base = JSON.parse(localStorage.getItem("mouse_base_location") || "null");
+                const lat = Number(base?.lat);
+                const lng = Number(base?.lng);
+                if (base && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                  create(lat, lng, `the saved base location${base.name ? ` (${base.name})` : ""}`);
+                  return;
+                }
+              } catch {
+                // fall through to the error below
+              }
+              toast.error("No location for the mission home: allow location access, or save a base location in Settings, then try again.");
+            };
+            if (navigator.geolocation) {
+              navigator.geolocation.getCurrentPosition(
+                (pos) => create(pos.coords.latitude, pos.coords.longitude, "this device's location"),
+                fromBase,
+                { timeout: 10000 },
+              );
+            } else {
+              fromBase();
             }
           }}>
             <Plus className="h-4 w-4 mr-2" />
@@ -1249,7 +1165,7 @@ export function MissionPlanningPanel() {
                     <div className="text-sm font-mono truncate">{mission.name}</div>
                     <div className="text-xs text-muted-foreground truncate">{mission.description}</div>
                   </div>
-                  <Button
+                  <Button aria-label={`Delete mission ${mission.name}`}
                     variant="ghost"
                     size="icon"
                     className="h-6 w-6 shrink-0"
@@ -1295,10 +1211,12 @@ export function MissionPlanningPanel() {
                       size="sm" 
                       variant="destructive" 
                       onClick={stopMission}
+                      disabled={startPending || !activeRunId}
+                      title={startPending ? "Starting: Stop is available once the server has created the run" : undefined}
                       data-testid="button-stop-mission"
                     >
                       <X className="h-4 w-4 mr-1" />
-                      Stop
+                      {startPending ? "Starting…" : "Stop"}
                     </Button>
                   ) : (
                     <Button 
@@ -1313,6 +1231,11 @@ export function MissionPlanningPanel() {
                   )}
                 </div>
               </div>
+              {activeRun && (
+                <p className="text-xs text-muted-foreground" role="status" data-testid="text-mission-run-status">
+                  {missionRunStatusText(activeRun, missions.find((m) => m.id === activeRun.missionId)?.name)}
+                </p>
+              )}
               <div className="flex items-center gap-2 flex-wrap">
                 <FcConnectionBadge />
                 <Button size="sm" variant="outline" className="h-8 text-xs" disabled={syncBusy} onClick={downloadMissionFromFc}>
@@ -1357,14 +1280,14 @@ export function MissionPlanningPanel() {
 
                     <TabsContent value="address" className="mt-2 space-y-2">
                       <div className="flex gap-1">
-                        <Input
+                        <Input aria-label="Enter address"
                           placeholder="Enter address..."
                           value={addressInput}
                           onChange={(e) => setAddressInput(e.target.value)}
                           className="flex-1 h-8 text-xs"
                           onKeyDown={(e) => e.key === 'Enter' && searchAddress()}
                         />
-                        <Button size="sm" className="h-8" onClick={searchAddress} disabled={isSearching}>
+                        <Button aria-label="Search address" size="sm" className="h-8" onClick={searchAddress} disabled={isSearching}>
                           <Search className="h-3 w-3" />
                         </Button>
                       </div>
@@ -1372,7 +1295,7 @@ export function MissionPlanningPanel() {
                       {addressSuggestions.length > 0 && (
                         <div className="bg-muted rounded border border-border max-h-32 overflow-y-auto">
                           {addressSuggestions.map((result, idx) => (
-                            <div
+                            <div role="button" tabIndex={0} onKeyDown={clickOnEnterOrSpace}
                               key={idx}
                               className="p-2 hover:bg-primary/10 cursor-pointer text-xs border-b border-border last:border-0"
                               onClick={() => selectAddressResult(result)}
@@ -1386,13 +1309,13 @@ export function MissionPlanningPanel() {
 
                     <TabsContent value="coordinates" className="mt-2 space-y-2">
                       <div className="grid grid-cols-2 gap-2">
-                        <Input
+                        <Input aria-label="Latitude"
                           placeholder="Latitude"
                           value={coordLat}
                           onChange={(e) => setCoordLat(e.target.value)}
                           className="h-8 text-xs"
                         />
-                        <Input
+                        <Input aria-label="Longitude"
                           placeholder="Longitude"
                           value={coordLon}
                           onChange={(e) => setCoordLon(e.target.value)}
@@ -1417,7 +1340,7 @@ export function MissionPlanningPanel() {
                   <div className="space-y-2 rounded-md border border-border p-2">
                     <div className="flex items-center justify-between">
                       <Label className="text-xs">Override No-Fly Zone</Label>
-                      <Switch
+                      <Switch aria-label="Override No-Fly Zone"
                         checked={overrideNoFlyRestrictions}
                         onCheckedChange={setOverrideNoFlyRestrictions}
                       />
@@ -1425,11 +1348,6 @@ export function MissionPlanningPanel() {
                     <p className="text-[10px] text-muted-foreground">
                       Destination planning blocks restricted/no-fly routes by default. Enable override to allow direct routing through restricted airspace.
                     </p>
-                    {partTimeRestrictedZones.length > 0 && (
-                      <Badge variant="secondary" className="text-[10px]">
-                        Part-time restrictions active now: {partTimeRestrictedZones.length}
-                      </Badge>
-                    )}
                     {overrideNoFlyRestrictions && (
                       <Badge variant="destructive" className="text-[10px]">
                         Override active: route may pass through no-fly zones
@@ -1442,7 +1360,7 @@ export function MissionPlanningPanel() {
                   {/* Waypoint Settings */}
                   <div className="space-y-2">
                     <Label className="text-xs">Altitude (m)</Label>
-                    <Input
+                    <Input aria-label="Altitude (m)"
                       type="number"
                       value={coordAlt}
                       onChange={(e) => setCoordAlt(e.target.value)}
@@ -1453,7 +1371,7 @@ export function MissionPlanningPanel() {
                     <div className="space-y-2">
                       <Label className="text-xs">Altitude Frame</Label>
                       <Select value={altitudeFrame} onValueChange={(v: "relative" | "terrain" | "amsl") => setAltitudeFrame(v)}>
-                        <SelectTrigger className="h-8 text-xs">
+                        <SelectTrigger aria-label="Altitude Frame" className="h-8 text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -1465,14 +1383,14 @@ export function MissionPlanningPanel() {
                     </div>
                     <div className="flex items-end justify-between rounded-md border border-border p-2">
                       <Label className="text-xs">Terrain Follow</Label>
-                      <Switch checked={terrainFollow} onCheckedChange={setTerrainFollow} />
+                      <Switch aria-label="Terrain Follow" checked={terrainFollow} onCheckedChange={setTerrainFollow} />
                     </div>
                   </div>
 
                   <div className="space-y-2 mt-2">
                     <Label className="text-xs">Action at Waypoint</Label>
                     <Select value={selectedAction} onValueChange={setSelectedAction}>
-                      <SelectTrigger className="h-8 text-xs">
+                      <SelectTrigger aria-label="Action at Waypoint" className="h-8 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1491,7 +1409,7 @@ export function MissionPlanningPanel() {
                   {selectedAction === 'hover' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Hover Time (seconds)</Label>
-                      <Input
+                      <Input aria-label="Hover Time (seconds)"
                         type="number"
                         value={hoverTime}
                         onChange={(e) => setHoverTime(e.target.value)}
@@ -1503,7 +1421,7 @@ export function MissionPlanningPanel() {
                   {selectedAction === 'patrol' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Patrol Radius (m)</Label>
-                      <Input
+                      <Input aria-label="Patrol Radius (m)"
                         type="number"
                         value={patrolRadius}
                         onChange={(e) => setPatrolRadius(e.target.value)}
@@ -1516,7 +1434,7 @@ export function MissionPlanningPanel() {
                     <div className="grid grid-cols-2 gap-2 mt-2">
                       <div className="space-y-2">
                         <Label className="text-xs">Servo Channel</Label>
-                        <Input
+                        <Input aria-label="Servo Channel"
                           type="number"
                           value={servoChannel}
                           onChange={(e) => setServoChannel(e.target.value)}
@@ -1525,7 +1443,7 @@ export function MissionPlanningPanel() {
                       </div>
                       <div className="space-y-2">
                         <Label className="text-xs">PWM</Label>
-                        <Input
+                        <Input aria-label="PWM"
                           type="number"
                           value={servoPwm}
                           onChange={(e) => setServoPwm(e.target.value)}
@@ -1538,7 +1456,7 @@ export function MissionPlanningPanel() {
                   {selectedAction === 'do_change_speed' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Speed Override (m/s)</Label>
-                      <Input
+                      <Input aria-label="Speed Override (m/s)"
                         type="number"
                         value={speedOverride}
                         onChange={(e) => setSpeedOverride(e.target.value)}
@@ -1550,42 +1468,42 @@ export function MissionPlanningPanel() {
                   {selectedAction === 'do_set_cam_trig_dist' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Trigger Distance (m)</Label>
-                      <Input value={camTrigDistanceM} onChange={(e) => setCamTrigDistanceM(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Trigger Distance (m)" value={camTrigDistanceM} onChange={(e) => setCamTrigDistanceM(e.target.value)} className="h-8 text-xs" />
                     </div>
                   )}
 
                   {selectedAction === 'do_mount_control' && (
                     <div className="grid grid-cols-3 gap-2 mt-2">
-                      <Input placeholder="Pitch" value={mountPitchDeg} onChange={(e) => setMountPitchDeg(e.target.value)} className="h-8 text-xs" />
-                      <Input placeholder="Roll" value={mountRollDeg} onChange={(e) => setMountRollDeg(e.target.value)} className="h-8 text-xs" />
-                      <Input placeholder="Yaw" value={mountYawDeg} onChange={(e) => setMountYawDeg(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Pitch" placeholder="Pitch" value={mountPitchDeg} onChange={(e) => setMountPitchDeg(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Roll" placeholder="Roll" value={mountRollDeg} onChange={(e) => setMountRollDeg(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Yaw" placeholder="Yaw" value={mountYawDeg} onChange={(e) => setMountYawDeg(e.target.value)} className="h-8 text-xs" />
                     </div>
                   )}
 
                   {selectedAction === 'do_set_home' && (
                     <div className="grid grid-cols-3 gap-2 mt-2">
-                      <Input placeholder="Home Lat" value={homeLat} onChange={(e) => setHomeLat(e.target.value)} className="h-8 text-xs" />
-                      <Input placeholder="Home Lng" value={homeLng} onChange={(e) => setHomeLng(e.target.value)} className="h-8 text-xs" />
-                      <Input placeholder="Home Alt" value={homeAlt} onChange={(e) => setHomeAlt(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Home Lat" placeholder="Home Lat" value={homeLat} onChange={(e) => setHomeLat(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Home Lng" placeholder="Home Lng" value={homeLng} onChange={(e) => setHomeLng(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Home Alt" placeholder="Home Alt" value={homeAlt} onChange={(e) => setHomeAlt(e.target.value)} className="h-8 text-xs" />
                     </div>
                   )}
 
                   {selectedAction === 'do_jump' && (
                     <div className="grid grid-cols-2 gap-2 mt-2">
-                      <Input placeholder="Target Seq" value={jumpTargetSeq} onChange={(e) => setJumpTargetSeq(e.target.value)} className="h-8 text-xs" />
-                      <Input placeholder="Repeat Count" value={jumpRepeat} onChange={(e) => setJumpRepeat(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Target Seq" placeholder="Target Seq" value={jumpTargetSeq} onChange={(e) => setJumpTargetSeq(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Repeat Count" placeholder="Repeat Count" value={jumpRepeat} onChange={(e) => setJumpRepeat(e.target.value)} className="h-8 text-xs" />
                     </div>
                   )}
 
                   {selectedAction === 'do_set_roi' && (
                     <div className="grid grid-cols-2 gap-2 mt-2">
-                      <Input
+                      <Input aria-label="ROI Lat"
                         placeholder="ROI Lat"
                         value={roiLat}
                         onChange={(e) => setRoiLat(e.target.value)}
                         className="h-8 text-xs"
                       />
-                      <Input
+                      <Input aria-label="ROI Lng"
                         placeholder="ROI Lng"
                         value={roiLng}
                         onChange={(e) => setRoiLng(e.target.value)}
@@ -1597,7 +1515,7 @@ export function MissionPlanningPanel() {
                   {selectedAction === 'condition_delay' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Delay (seconds)</Label>
-                      <Input
+                      <Input aria-label="Delay (seconds)"
                         type="number"
                         value={conditionDelaySec}
                         onChange={(e) => setConditionDelaySec(e.target.value)}
@@ -1609,7 +1527,7 @@ export function MissionPlanningPanel() {
                   {selectedAction === 'condition_yaw' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Yaw (deg)</Label>
-                      <Input
+                      <Input aria-label="Yaw (deg)"
                         type="number"
                         value={conditionYawDeg}
                         onChange={(e) => setConditionYawDeg(e.target.value)}
@@ -1621,30 +1539,30 @@ export function MissionPlanningPanel() {
                   {selectedAction === 'condition_distance' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Distance (m)</Label>
-                      <Input value={conditionDistanceM} onChange={(e) => setConditionDistanceM(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Distance (m)" value={conditionDistanceM} onChange={(e) => setConditionDistanceM(e.target.value)} className="h-8 text-xs" />
                     </div>
                   )}
 
                   {selectedAction === 'condition_change_alt' && (
                     <div className="space-y-2 mt-2">
                       <Label className="text-xs">Target Altitude (m)</Label>
-                      <Input value={conditionAltM} onChange={(e) => setConditionAltM(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Target Altitude (m)" value={conditionAltM} onChange={(e) => setConditionAltM(e.target.value)} className="h-8 text-xs" />
                     </div>
                   )}
 
                   {selectedAction === 'custom_command' && (
                     <div className="space-y-2 mt-2">
-                      <Input placeholder="MAV_CMD id" value={customCommand} onChange={(e) => setCustomCommand(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="MAV_CMD id" placeholder="MAV_CMD id" value={customCommand} onChange={(e) => setCustomCommand(e.target.value)} className="h-8 text-xs" />
                       <div className="grid grid-cols-4 gap-2">
-                        <Input placeholder="p1" value={customP1} onChange={(e) => setCustomP1(e.target.value)} className="h-8 text-xs" />
-                        <Input placeholder="p2" value={customP2} onChange={(e) => setCustomP2(e.target.value)} className="h-8 text-xs" />
-                        <Input placeholder="p3" value={customP3} onChange={(e) => setCustomP3(e.target.value)} className="h-8 text-xs" />
-                        <Input placeholder="p4" value={customP4} onChange={(e) => setCustomP4(e.target.value)} className="h-8 text-xs" />
+                        <Input aria-label="Param 1" placeholder="p1" value={customP1} onChange={(e) => setCustomP1(e.target.value)} className="h-8 text-xs" />
+                        <Input aria-label="Param 2" placeholder="p2" value={customP2} onChange={(e) => setCustomP2(e.target.value)} className="h-8 text-xs" />
+                        <Input aria-label="Param 3" placeholder="p3" value={customP3} onChange={(e) => setCustomP3(e.target.value)} className="h-8 text-xs" />
+                        <Input aria-label="Param 4" placeholder="p4" value={customP4} onChange={(e) => setCustomP4(e.target.value)} className="h-8 text-xs" />
                       </div>
                       <div className="grid grid-cols-3 gap-2">
-                        <Input placeholder="p5" value={customP5} onChange={(e) => setCustomP5(e.target.value)} className="h-8 text-xs" />
-                        <Input placeholder="p6" value={customP6} onChange={(e) => setCustomP6(e.target.value)} className="h-8 text-xs" />
-                        <Input placeholder="p7" value={customP7} onChange={(e) => setCustomP7(e.target.value)} className="h-8 text-xs" />
+                        <Input aria-label="Param 5" placeholder="p5" value={customP5} onChange={(e) => setCustomP5(e.target.value)} className="h-8 text-xs" />
+                        <Input aria-label="Param 6" placeholder="p6" value={customP6} onChange={(e) => setCustomP6(e.target.value)} className="h-8 text-xs" />
+                        <Input aria-label="Param 7" placeholder="p7" value={customP7} onChange={(e) => setCustomP7(e.target.value)} className="h-8 text-xs" />
                       </div>
                     </div>
                   )}
@@ -1654,7 +1572,7 @@ export function MissionPlanningPanel() {
                   <div className="space-y-2 rounded-md border border-border p-2">
                     <Label className="text-xs">Advanced Mission Generator</Label>
                     <Select value={generatorType} onValueChange={(v: "survey" | "grid" | "corridor") => setGeneratorType(v)}>
-                      <SelectTrigger className="h-8 text-xs">
+                      <SelectTrigger aria-label="Mission generator type" className="h-8 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1666,16 +1584,16 @@ export function MissionPlanningPanel() {
                     {generatorType !== "corridor" ? (
                       <>
                         <div className="grid grid-cols-2 gap-2">
-                          <Input placeholder="Width m" value={generatorWidth} onChange={(e) => setGeneratorWidth(e.target.value)} className="h-8 text-xs" />
-                          <Input placeholder="Height m" value={generatorHeight} onChange={(e) => setGeneratorHeight(e.target.value)} className="h-8 text-xs" />
+                          <Input aria-label="Width m" placeholder="Width m" value={generatorWidth} onChange={(e) => setGeneratorWidth(e.target.value)} className="h-8 text-xs" />
+                          <Input aria-label="Height m" placeholder="Height m" value={generatorHeight} onChange={(e) => setGeneratorHeight(e.target.value)} className="h-8 text-xs" />
                         </div>
                         <div className="grid grid-cols-2 gap-2">
-                          <Input placeholder="Lane spacing m" value={generatorLaneSpacing} onChange={(e) => setGeneratorLaneSpacing(e.target.value)} className="h-8 text-xs" />
-                          <Input placeholder="Heading deg" value={generatorHeading} onChange={(e) => setGeneratorHeading(e.target.value)} className="h-8 text-xs" />
+                          <Input aria-label="Lane spacing m" placeholder="Lane spacing m" value={generatorLaneSpacing} onChange={(e) => setGeneratorLaneSpacing(e.target.value)} className="h-8 text-xs" />
+                          <Input aria-label="Heading deg" placeholder="Heading deg" value={generatorHeading} onChange={(e) => setGeneratorHeading(e.target.value)} className="h-8 text-xs" />
                         </div>
                       </>
                     ) : (
-                      <Input placeholder="Corridor width m" value={corridorWidth} onChange={(e) => setCorridorWidth(e.target.value)} className="h-8 text-xs" />
+                      <Input aria-label="Corridor width m" placeholder="Corridor width m" value={corridorWidth} onChange={(e) => setCorridorWidth(e.target.value)} className="h-8 text-xs" />
                     )}
                     <Button size="sm" className="w-full h-8 text-xs" onClick={() => void generatePatternWaypoints()}>
                       Generate {generatorType}
@@ -1693,7 +1611,7 @@ export function MissionPlanningPanel() {
                       </Button>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
-                      <Input value={utilityAltDelta} onChange={(e) => setUtilityAltDelta(e.target.value)} className="h-8 text-xs" placeholder="+/- altitude m" />
+                      <Input aria-label="+/- altitude m" value={utilityAltDelta} onChange={(e) => setUtilityAltDelta(e.target.value)} className="h-8 text-xs" placeholder="+/- altitude m" />
                       <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => void offsetMissionAltitude()} disabled={missionUtilityBusy}>
                         Apply Alt Delta
                       </Button>
@@ -1730,7 +1648,7 @@ export function MissionPlanningPanel() {
                                 
                                 <div className="space-y-1">
                                   <Label className="text-[10px]">Address/Name</Label>
-                                  <Input
+                                  <Input aria-label="Address/Name"
                                     value={editWaypointData.address}
                                     onChange={(e) => setEditWaypointData(prev => ({ ...prev, address: e.target.value }))}
                                     placeholder="Optional address label"
@@ -1742,7 +1660,7 @@ export function MissionPlanningPanel() {
                                 <div className="grid grid-cols-2 gap-2">
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Altitude (m)</Label>
-                                    <Input
+                                    <Input aria-label="Altitude (m)"
                                       type="number"
                                       value={editWaypointData.altitude}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, altitude: e.target.value }))}
@@ -1756,7 +1674,7 @@ export function MissionPlanningPanel() {
                                       value={editWaypointData.action} 
                                       onValueChange={(v) => setEditWaypointData(prev => ({ ...prev, action: v }))}
                                     >
-                                      <SelectTrigger className="h-7 text-xs" data-testid="select-edit-waypoint-action">
+                                      <SelectTrigger aria-label="Action" className="h-7 text-xs" data-testid="select-edit-waypoint-action">
                                         <SelectValue />
                                       </SelectTrigger>
                                       <SelectContent>
@@ -1779,7 +1697,7 @@ export function MissionPlanningPanel() {
                                       value={editWaypointData.altitudeFrame}
                                       onValueChange={(v) => setEditWaypointData(prev => ({ ...prev, altitudeFrame: v }))}
                                     >
-                                      <SelectTrigger className="h-7 text-xs">
+                                      <SelectTrigger aria-label="Altitude Frame" className="h-7 text-xs">
                                         <SelectValue />
                                       </SelectTrigger>
                                       <SelectContent>
@@ -1791,7 +1709,7 @@ export function MissionPlanningPanel() {
                                   </div>
                                   <div className="flex items-end justify-between rounded border border-border px-2 py-1">
                                     <Label className="text-[10px]">Terrain Follow</Label>
-                                    <Switch
+                                    <Switch aria-label="Terrain Follow"
                                       checked={editWaypointData.terrainFollow}
                                       onCheckedChange={(v) => setEditWaypointData(prev => ({ ...prev, terrainFollow: v }))}
                                     />
@@ -1801,7 +1719,7 @@ export function MissionPlanningPanel() {
                                 {editWaypointData.action === 'hover' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Hover Time (sec)</Label>
-                                    <Input
+                                    <Input aria-label="Hover Time (sec)"
                                       type="number"
                                       value={editWaypointData.hoverTime}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, hoverTime: e.target.value }))}
@@ -1814,7 +1732,7 @@ export function MissionPlanningPanel() {
                                 {editWaypointData.action === 'patrol' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Patrol Radius (m)</Label>
-                                    <Input
+                                    <Input aria-label="Patrol Radius (m)"
                                       type="number"
                                       value={editWaypointData.patrolRadius}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, patrolRadius: e.target.value }))}
@@ -1828,7 +1746,7 @@ export function MissionPlanningPanel() {
                                   <div className="grid grid-cols-2 gap-2">
                                     <div className="space-y-1">
                                       <Label className="text-[10px]">Servo Channel</Label>
-                                      <Input
+                                      <Input aria-label="Servo Channel"
                                         type="number"
                                         value={editWaypointData.servoChannel}
                                         onChange={(e) => setEditWaypointData(prev => ({ ...prev, servoChannel: e.target.value }))}
@@ -1837,7 +1755,7 @@ export function MissionPlanningPanel() {
                                     </div>
                                     <div className="space-y-1">
                                       <Label className="text-[10px]">PWM</Label>
-                                      <Input
+                                      <Input aria-label="PWM"
                                         type="number"
                                         value={editWaypointData.servoPwm}
                                         onChange={(e) => setEditWaypointData(prev => ({ ...prev, servoPwm: e.target.value }))}
@@ -1850,7 +1768,7 @@ export function MissionPlanningPanel() {
                                 {editWaypointData.action === 'do_change_speed' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Speed Override (m/s)</Label>
-                                    <Input
+                                    <Input aria-label="Speed Override (m/s)"
                                       type="number"
                                       value={editWaypointData.speedOverride}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, speedOverride: e.target.value }))}
@@ -1861,13 +1779,13 @@ export function MissionPlanningPanel() {
 
                                 {editWaypointData.action === 'do_set_roi' && (
                                   <div className="grid grid-cols-2 gap-2">
-                                    <Input
+                                    <Input aria-label="ROI Lat"
                                       value={editWaypointData.roiLat}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, roiLat: e.target.value }))}
                                       placeholder="ROI Lat"
                                       className="h-7 text-xs"
                                     />
-                                    <Input
+                                    <Input aria-label="ROI Lng"
                                       value={editWaypointData.roiLng}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, roiLng: e.target.value }))}
                                       placeholder="ROI Lng"
@@ -1879,7 +1797,7 @@ export function MissionPlanningPanel() {
                                 {editWaypointData.action === 'do_set_cam_trig_dist' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Trigger Distance (m)</Label>
-                                    <Input
+                                    <Input aria-label="Trigger Distance (m)"
                                       type="number"
                                       value={editWaypointData.camTrigDistanceM}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, camTrigDistanceM: e.target.value }))}
@@ -1890,31 +1808,31 @@ export function MissionPlanningPanel() {
 
                                 {editWaypointData.action === 'do_mount_control' && (
                                   <div className="grid grid-cols-3 gap-2">
-                                    <Input value={editWaypointData.mountPitchDeg} onChange={(e) => setEditWaypointData(prev => ({ ...prev, mountPitchDeg: e.target.value }))} placeholder="Pitch" className="h-7 text-xs" />
-                                    <Input value={editWaypointData.mountRollDeg} onChange={(e) => setEditWaypointData(prev => ({ ...prev, mountRollDeg: e.target.value }))} placeholder="Roll" className="h-7 text-xs" />
-                                    <Input value={editWaypointData.mountYawDeg} onChange={(e) => setEditWaypointData(prev => ({ ...prev, mountYawDeg: e.target.value }))} placeholder="Yaw" className="h-7 text-xs" />
+                                    <Input aria-label="Pitch" value={editWaypointData.mountPitchDeg} onChange={(e) => setEditWaypointData(prev => ({ ...prev, mountPitchDeg: e.target.value }))} placeholder="Pitch" className="h-7 text-xs" />
+                                    <Input aria-label="Roll" value={editWaypointData.mountRollDeg} onChange={(e) => setEditWaypointData(prev => ({ ...prev, mountRollDeg: e.target.value }))} placeholder="Roll" className="h-7 text-xs" />
+                                    <Input aria-label="Yaw" value={editWaypointData.mountYawDeg} onChange={(e) => setEditWaypointData(prev => ({ ...prev, mountYawDeg: e.target.value }))} placeholder="Yaw" className="h-7 text-xs" />
                                   </div>
                                 )}
 
                                 {editWaypointData.action === 'do_set_home' && (
                                   <div className="grid grid-cols-3 gap-2">
-                                    <Input value={editWaypointData.homeLat} onChange={(e) => setEditWaypointData(prev => ({ ...prev, homeLat: e.target.value }))} placeholder="Home Lat" className="h-7 text-xs" />
-                                    <Input value={editWaypointData.homeLng} onChange={(e) => setEditWaypointData(prev => ({ ...prev, homeLng: e.target.value }))} placeholder="Home Lng" className="h-7 text-xs" />
-                                    <Input value={editWaypointData.homeAlt} onChange={(e) => setEditWaypointData(prev => ({ ...prev, homeAlt: e.target.value }))} placeholder="Home Alt" className="h-7 text-xs" />
+                                    <Input aria-label="Home Lat" value={editWaypointData.homeLat} onChange={(e) => setEditWaypointData(prev => ({ ...prev, homeLat: e.target.value }))} placeholder="Home Lat" className="h-7 text-xs" />
+                                    <Input aria-label="Home Lng" value={editWaypointData.homeLng} onChange={(e) => setEditWaypointData(prev => ({ ...prev, homeLng: e.target.value }))} placeholder="Home Lng" className="h-7 text-xs" />
+                                    <Input aria-label="Home Alt" value={editWaypointData.homeAlt} onChange={(e) => setEditWaypointData(prev => ({ ...prev, homeAlt: e.target.value }))} placeholder="Home Alt" className="h-7 text-xs" />
                                   </div>
                                 )}
 
                                 {editWaypointData.action === 'do_jump' && (
                                   <div className="grid grid-cols-2 gap-2">
-                                    <Input value={editWaypointData.jumpTargetSeq} onChange={(e) => setEditWaypointData(prev => ({ ...prev, jumpTargetSeq: e.target.value }))} placeholder="Target Seq" className="h-7 text-xs" />
-                                    <Input value={editWaypointData.jumpRepeat} onChange={(e) => setEditWaypointData(prev => ({ ...prev, jumpRepeat: e.target.value }))} placeholder="Repeat" className="h-7 text-xs" />
+                                    <Input aria-label="Target Seq" value={editWaypointData.jumpTargetSeq} onChange={(e) => setEditWaypointData(prev => ({ ...prev, jumpTargetSeq: e.target.value }))} placeholder="Target Seq" className="h-7 text-xs" />
+                                    <Input aria-label="Repeat" value={editWaypointData.jumpRepeat} onChange={(e) => setEditWaypointData(prev => ({ ...prev, jumpRepeat: e.target.value }))} placeholder="Repeat" className="h-7 text-xs" />
                                   </div>
                                 )}
 
                                 {editWaypointData.action === 'condition_delay' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Delay (sec)</Label>
-                                    <Input
+                                    <Input aria-label="Delay (sec)"
                                       type="number"
                                       value={editWaypointData.conditionDelaySec}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, conditionDelaySec: e.target.value }))}
@@ -1926,7 +1844,7 @@ export function MissionPlanningPanel() {
                                 {editWaypointData.action === 'condition_yaw' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Yaw (deg)</Label>
-                                    <Input
+                                    <Input aria-label="Yaw (deg)"
                                       type="number"
                                       value={editWaypointData.conditionYawDeg}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, conditionYawDeg: e.target.value }))}
@@ -1938,7 +1856,7 @@ export function MissionPlanningPanel() {
                                 {editWaypointData.action === 'condition_distance' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Distance (m)</Label>
-                                    <Input
+                                    <Input aria-label="Distance (m)"
                                       type="number"
                                       value={editWaypointData.conditionDistanceM}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, conditionDistanceM: e.target.value }))}
@@ -1950,7 +1868,7 @@ export function MissionPlanningPanel() {
                                 {editWaypointData.action === 'condition_change_alt' && (
                                   <div className="space-y-1">
                                     <Label className="text-[10px]">Target Altitude (m)</Label>
-                                    <Input
+                                    <Input aria-label="Target Altitude (m)"
                                       type="number"
                                       value={editWaypointData.conditionAltM}
                                       onChange={(e) => setEditWaypointData(prev => ({ ...prev, conditionAltM: e.target.value }))}
@@ -1961,17 +1879,17 @@ export function MissionPlanningPanel() {
 
                                 {editWaypointData.action === 'custom_command' && (
                                   <div className="space-y-1">
-                                    <Input value={editWaypointData.customCommand} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customCommand: e.target.value }))} placeholder="MAV_CMD" className="h-7 text-xs" />
+                                    <Input aria-label="MAV_CMD" value={editWaypointData.customCommand} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customCommand: e.target.value }))} placeholder="MAV_CMD" className="h-7 text-xs" />
                                     <div className="grid grid-cols-4 gap-2">
-                                      <Input value={editWaypointData.customP1} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP1: e.target.value }))} placeholder="p1" className="h-7 text-xs" />
-                                      <Input value={editWaypointData.customP2} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP2: e.target.value }))} placeholder="p2" className="h-7 text-xs" />
-                                      <Input value={editWaypointData.customP3} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP3: e.target.value }))} placeholder="p3" className="h-7 text-xs" />
-                                      <Input value={editWaypointData.customP4} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP4: e.target.value }))} placeholder="p4" className="h-7 text-xs" />
+                                      <Input aria-label="Param 1" value={editWaypointData.customP1} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP1: e.target.value }))} placeholder="p1" className="h-7 text-xs" />
+                                      <Input aria-label="Param 2" value={editWaypointData.customP2} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP2: e.target.value }))} placeholder="p2" className="h-7 text-xs" />
+                                      <Input aria-label="Param 3" value={editWaypointData.customP3} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP3: e.target.value }))} placeholder="p3" className="h-7 text-xs" />
+                                      <Input aria-label="Param 4" value={editWaypointData.customP4} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP4: e.target.value }))} placeholder="p4" className="h-7 text-xs" />
                                     </div>
                                     <div className="grid grid-cols-3 gap-2">
-                                      <Input value={editWaypointData.customP5} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP5: e.target.value }))} placeholder="p5" className="h-7 text-xs" />
-                                      <Input value={editWaypointData.customP6} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP6: e.target.value }))} placeholder="p6" className="h-7 text-xs" />
-                                      <Input value={editWaypointData.customP7} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP7: e.target.value }))} placeholder="p7" className="h-7 text-xs" />
+                                      <Input aria-label="Param 5" value={editWaypointData.customP5} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP5: e.target.value }))} placeholder="p5" className="h-7 text-xs" />
+                                      <Input aria-label="Param 6" value={editWaypointData.customP6} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP6: e.target.value }))} placeholder="p6" className="h-7 text-xs" />
+                                      <Input aria-label="Param 7" value={editWaypointData.customP7} onChange={(e) => setEditWaypointData(prev => ({ ...prev, customP7: e.target.value }))} placeholder="p7" className="h-7 text-xs" />
                                     </div>
                                   </div>
                                 )}
@@ -1986,7 +1904,7 @@ export function MissionPlanningPanel() {
                                     <Check className="h-3 w-3 mr-1" />
                                     Save
                                   </Button>
-                                  <Button 
+                                  <Button aria-label="Cancel editing waypoint" 
                                     size="sm" 
                                     variant="outline" 
                                     className="h-7 text-xs" 
@@ -2025,7 +1943,7 @@ export function MissionPlanningPanel() {
                                   </div>
                                 </div>
                                 <div className="flex gap-1 shrink-0">
-                                  <Button 
+                                  <Button aria-label="Edit waypoint" 
                                     variant="ghost" 
                                     size="icon" 
                                     className="h-6 w-6"
@@ -2034,7 +1952,7 @@ export function MissionPlanningPanel() {
                                   >
                                     <Edit className="h-3 w-3 text-muted-foreground" />
                                   </Button>
-                                  <Button 
+                                  <Button aria-label="Delete waypoint" 
                                     variant="ghost" 
                                     size="icon" 
                                     className="h-6 w-6"
@@ -2094,4 +2012,32 @@ export function MissionPlanningPanel() {
       </Dialog>
     </div>
   );
+}
+
+const RUN_STATUS_TEXT: Record<string, string> = {
+  queued: "queued",
+  uploading: "uploading waypoints",
+  arming: "arming",
+  starting: "starting (waiting for the vehicle to confirm)",
+  running: "running",
+  completed: "completed",
+  stopped: "stopped",
+  failed: "failed",
+};
+
+/** One line for the run this panel follows; progress only as the server reported it. */
+export function missionRunStatusText(run: MissionRun, missionName?: string): string {
+  const status = String(run.status || "");
+  const parts = [`Mission run${missionName ? ` "${missionName}"` : ""}: ${RUN_STATUS_TEXT[status] ?? (status || "unknown")}`];
+  const index = run.currentWaypointIndex;
+  const count = run.waypointCount;
+  if (status === "running" && Number.isInteger(index) && (index as number) >= 0) {
+    // currentWaypointIndex: the 0-based item the flight controller marks
+    // current in the mission read back from it (scripts/mavlink_mission.py
+    // drops ArduPilot's home item, so this counts the operator's items).
+    const n = (index as number) + 1;
+    parts.push(Number.isInteger(count) && (count as number) >= n ? `waypoint ${n} of ${count}` : `waypoint ${n}`);
+  }
+  if (status === "failed" && run.error) parts.push(run.error);
+  return parts.join(" · ");
 }

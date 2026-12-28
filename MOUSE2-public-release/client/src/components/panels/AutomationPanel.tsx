@@ -1,4 +1,4 @@
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -7,22 +7,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
-import { Separator } from "@/components/ui/separator";
-import { 
-  Code, 
-  Play, 
-  Pause, 
-  Trash2, 
-  Plus, 
+import {
+  Code,
+  Play,
+  Trash2,
+  Plus,
   Save,
-  Clock,
   Zap,
-  AlertTriangle,
-  CheckCircle,
   RefreshCw,
-  Upload,
-  Download,
-  Lock
+  Lock,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -43,6 +36,7 @@ interface AutomationScript {
 function isSupportedAutomationRecipe(code: string, trigger: AutomationScript["trigger"]): boolean {
   const normalizedCode = String(code || "");
   const normalizedTrigger = String(trigger || "").trim().toLowerCase();
+  if (/ekfSourceSet\s*\(\s*[123]\s*\)/.test(normalizedCode)) return true;
   if (/takeoff\s*\(\s*([0-9]+(?:\.[0-9]+)?)/i.test(normalizedCode)) return true;
   if (/returnToBase|return to base|\brtl\b/i.test(normalizedCode)) return true;
   if (/\bland\b/i.test(normalizedCode)) return true;
@@ -93,8 +87,13 @@ export function AutomationPanel() {
       .finally(() => setLoading(false));
   }, [canAutomate]);
 
+  // Trigger listeners keep the executeScriptNow of the render where `scripts`
+  // last changed; read the drone as it is now, not as it was then.
+  const selectedDroneRef = useRef(selectedDrone);
+  selectedDroneRef.current = selectedDrone;
+
   const executeScriptNow = async (script: AutomationScript, reason: string) => {
-    const connectionString = String(selectedDrone?.connectionString || "").trim();
+    const connectionString = String(selectedDroneRef.current?.connectionString || "").trim();
     if (!isSupportedAutomationRecipe(script.code, script.trigger)) {
       toast.error("This recipe cannot run yet. Only safe backend-supported actions like arm, disarm, takeoff, land, and RTL are executable.");
       return;
@@ -124,6 +123,8 @@ export function AutomationPanel() {
         setScripts((prev) =>
           prev.map((s) => (s.id === script.id ? { ...s, lastRun: nowIso } : s)),
         );
+        // The open recipe's header reads selectedScript, a separate copy: it said "Never run" after a run.
+        setSelectedScript((prev) => (prev?.id === script.id ? { ...prev, lastRun: nowIso } : prev));
         window.dispatchEvent(
           new CustomEvent("automation-script-run", {
             detail: {
@@ -340,15 +341,16 @@ rtl`
 
   const getTriggerBadge = (trigger: string) => {
     const colors: Record<string, string> = {
-      manual: "bg-gray-500",
-      takeoff: "bg-emerald-500",
-      landing: "bg-amber-500",
+      // White text on -600/-700 fills reaches 4.5:1 in both themes.
+      manual: "bg-gray-600 text-white",
+      takeoff: "bg-emerald-700 text-white",
+      landing: "bg-amber-700 text-white",
       waypoint: "bg-primary",
-      battery_low: "bg-red-500",
-      gps_lost: "bg-purple-500",
-      disconnect: "bg-orange-500"
+      battery_low: "bg-red-700 text-white",
+      gps_lost: "bg-purple-600 text-white",
+      disconnect: "bg-orange-700 text-white"
     };
-    return colors[trigger] || "bg-gray-500";
+    return colors[trigger] || "bg-gray-600 text-white";
   };
 
   return (
@@ -357,10 +359,10 @@ rtl`
       <div className="w-80 border-r border-border bg-card/50 flex flex-col shrink-0">
         <div className="p-4 border-b border-border">
           <div className="flex items-center justify-between mb-2">
-            <h3 className="font-bold text-lg flex items-center gap-2">
+            <h2 className="font-bold text-lg flex items-center gap-2">
               <Code className="h-5 w-5 text-primary" />
               Automation Recipes
-            </h3>
+            </h2>
             <Button size="sm" onClick={handleCreateNew} data-testid="button-new-script">
               <Plus className="h-4 w-4 mr-1" />
               New
@@ -404,7 +406,7 @@ rtl`
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-medium text-sm truncate">{script.name}</span>
+                        <button type="button" className="text-left font-medium text-sm truncate rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-pressed={selectedScript?.id === script.id}>{script.name}</button>
                         {script.enabled && (
                           <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
                         )}
@@ -418,14 +420,14 @@ rtl`
                     </Badge>
                   </div>
                   <div className="flex items-center justify-between mt-2">
-                    <Switch 
+                    <Switch aria-label={`Enable ${script.name}`} 
                       checked={script.enabled} 
                       onCheckedChange={(v) => handleToggleScript(script.id, v)}
                       onClick={(e) => e.stopPropagation()}
                       data-testid={`switch-script-${script.id}`}
                     />
                     <div className="flex gap-1">
-                      <Button 
+                      <Button aria-label={`Run ${script.name}`} 
                         size="icon" 
                         variant="ghost" 
                         className="h-6 w-6"
@@ -465,7 +467,7 @@ rtl`
             <div className="p-4 border-b border-border flex items-center justify-between">
               <div>
                 {isEditing ? (
-                  <Input 
+                  <Input aria-label="Script name" 
                     value={editedScript?.name || ""}
                     onChange={(e) => setEditedScript(prev => prev ? { ...prev, name: e.target.value } : null)}
                     className="text-lg font-bold h-8"
@@ -515,7 +517,7 @@ rtl`
                     onValueChange={(v) => setEditedScript(prev => prev ? { ...prev, trigger: v as any } : null)}
                     disabled={!isEditing}
                   >
-                    <SelectTrigger data-testid="select-script-trigger">
+                    <SelectTrigger aria-label="Trigger Event" data-testid="select-script-trigger">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -531,7 +533,7 @@ rtl`
                 </div>
                 <div className="space-y-2">
                   <Label>Description</Label>
-                  <Input 
+                  <Input aria-label="Description" 
                     value={isEditing ? editedScript?.description : selectedScript.description}
                     onChange={(e) => setEditedScript(prev => prev ? { ...prev, description: e.target.value } : null)}
                     disabled={!isEditing}
@@ -542,7 +544,7 @@ rtl`
 
               <div className="space-y-2">
                 <Label>Recipe Logic</Label>
-                <Textarea 
+                <Textarea aria-label="Recipe Logic" 
                   value={isEditing ? editedScript?.code : selectedScript.code}
                   onChange={(e) => setEditedScript(prev => prev ? { ...prev, code: e.target.value } : null)}
                   disabled={!isEditing}

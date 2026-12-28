@@ -4,62 +4,32 @@ import { BME688_THRESHOLDS } from "@shared/schema";
 import { apiFetch } from "@/lib/api";
 
 /**
- * Watches BME688 air-quality + IMU vibration telemetry. When any critical
- * threshold trips, automatically engages ML stabilization by writing
- * `enabled=true` to the shared config in localStorage and dispatching
- * `ml-stabilization-config-changed` so the engine reloads. Mounts at the app
- * root with no UI of its own.
+ * Watches BME688 air-quality and IMU vibration telemetry and warns the
+ * operator when a critical threshold trips. Mounts at the app root with no UI
+ * of its own.
  *
- * Cooldown: ML stabilization can only be auto-engaged once every 60s to avoid
- * thrashing. Manual disengage via the Stabilization panel is respected.
+ * It used to "engage ML stabilization", a browser law that was display only
+ * (STAB-1) and was removed by owner decision on 2026-12-08: the flight
+ * controller stabilizes the vehicle and the wind-envelope supervisor handles
+ * strong wind. A warning tells the operator; nothing is sent to the vehicle.
+ *
+ * Cooldown: at most one warning per reason every 60 s.
  */
 export function SensorAnomalyMonitor() {
-  const lastEngagedAtRef = useRef(0);
-  const lastReasonRef = useRef<string | null>(null);
+  const lastWarnedRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     const COOLDOWN_MS = 60_000;
 
-    const engageMlStabilization = (reason: string) => {
+    const warn = (kind: string, message: string) => {
       const now = Date.now();
-      if (now - lastEngagedAtRef.current < COOLDOWN_MS) return;
-
-      // If the user has explicitly disabled it within the last 30s, respect
-      // that — encoded in localStorage by StabilizationPanel.
-      const userDisabledAt = Number(localStorage.getItem("mouse_ml_stabilization_user_disabled_at") || "0");
-      if (userDisabledAt && now - userDisabledAt < 30_000) return;
-
-      try {
-        const raw = localStorage.getItem("mouse_ml_stabilization_config");
-        const cfg = raw ? JSON.parse(raw) : {};
-        if (cfg.enabled === true) {
-          // Already on; just remember the reason.
-          lastEngagedAtRef.current = now;
-          lastReasonRef.current = reason;
-          return;
-        }
-        const next = { ...cfg, enabled: true };
-        localStorage.setItem("mouse_ml_stabilization_config", JSON.stringify(next));
-        window.dispatchEvent(new CustomEvent("ml-stabilization-config-changed", { detail: next }));
-        lastEngagedAtRef.current = now;
-        lastReasonRef.current = reason;
-        toast.warning(`ML stabilization auto-engaged — ${reason}`, { duration: 6000 });
-
-        // Inform the backend of the mode change so flight log + remote
-        // operators see it. Best-effort — endpoint may not exist in all builds.
-        // Use apiFetch so the X-Session-Token header is attached.
-        void apiFetch("/api/drone/stabilization-mode", {
-          method: "POST",
-          body: JSON.stringify({ mlStabilization: true, reason }),
-        }).catch(() => {});
-      } catch (err) {
-        console.warn("[SensorAnomalyMonitor] engage failed", err);
-      }
+      const last = lastWarnedRef.current.get(kind) ?? 0;
+      if (now - last < COOLDOWN_MS) return;
+      lastWarnedRef.current.set(kind, now);
+      toast.warning(message, { duration: 6000 });
     };
 
-    // --- IMU vibration anomaly via telemetry-update events ---
-    // Vibration over ~30 m/s² is the conventional "high" threshold in
-    // ArduPilot — we use 25 to engage a bit earlier.
+    // Vibration over ~30 m/s² is ArduPilot's conventional "high" level; warn a little earlier.
     const VIB_THRESHOLD = 25;
     const onTelemetry = (e: Event) => {
       const d = (e as CustomEvent<any>).detail || {};
@@ -68,12 +38,11 @@ export function SensorAnomalyMonitor() {
       const vz = Number(d.vibrationZ ?? d.vibration_z ?? 0);
       const peak = Math.max(Math.abs(vx), Math.abs(vy), Math.abs(vz));
       if (peak > VIB_THRESHOLD) {
-        engageMlStabilization(`IMU vibration ${peak.toFixed(1)} m/s² over threshold`);
+        warn("vibration", `High IMU vibration: ${peak.toFixed(1)} m/s². Check props and mounts; position hold may degrade.`);
       }
     };
     window.addEventListener("telemetry-update", onTelemetry as any);
 
-    // --- BME688 air-quality anomaly polling ---
     let cancelled = false;
     const pollBme = async () => {
       try {
@@ -83,11 +52,11 @@ export function SensorAnomalyMonitor() {
         const co2 = Number(data?.co2Ppm ?? data?.co2_ppm ?? NaN);
 
         if (Number.isFinite(co) && co >= BME688_THRESHOLDS.CO_CRITICAL) {
-          engageMlStabilization(`CO ${co.toFixed(1)} ppm — critical`);
+          warn("co", `CO ${co.toFixed(1)} ppm: critical`);
         } else if (Number.isFinite(iaq) && iaq >= BME688_THRESHOLDS.IAQ_POOR) {
-          engageMlStabilization(`Air quality IAQ ${iaq.toFixed(0)} — poor`);
+          warn("iaq", `Air quality IAQ ${iaq.toFixed(0)}: poor`);
         } else if (Number.isFinite(co2) && co2 >= BME688_THRESHOLDS.CO2_HIGH) {
-          engageMlStabilization(`CO₂ ${co2.toFixed(0)} ppm — elevated`);
+          warn("co2", `CO₂ ${co2.toFixed(0)} ppm: elevated`);
         }
       } catch {
         /* sensor offline; nothing to do */

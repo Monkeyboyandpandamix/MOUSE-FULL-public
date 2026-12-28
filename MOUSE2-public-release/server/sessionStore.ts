@@ -7,7 +7,9 @@
 import { readFile, writeFile } from "fs/promises";
 import { existsSync, mkdirSync } from "fs";
 import path from "path";
+import { createHash } from "crypto";
 import { getFirebaseAdminDb } from "./firebaseAdmin";
+import { resolveDataDir } from "./dataDir";
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const COLLECTION = "gcs_sessions";
@@ -19,8 +21,55 @@ export interface ServerSession {
   createdAt: number;
 }
 
+/**
+ * Sessions are keyed by SHA-256(token), never by the raw bearer token, so the
+ * runtime_sessions.json file, Firestore document IDs and memory dumps cannot be
+ * replayed as credentials (AUD-SEC-002).
+ */
 const memoryCache = new Map<string, ServerSession>();
-const DATA_DIR = process.env.DATA_DIR || "./data";
+
+/**
+ * RI-R2: with Firestore configured, several server instances share sessions.
+ * A cached session is re-read from Firestore at most every SESSION_REVALIDATE_MS,
+ * so a logout, revocation or role change made on another instance takes effect
+ * here within that window instead of after the 24 h TTL.
+ */
+export const SESSION_REVALIDATE_MS = Math.max(1000, Number(process.env.SESSION_REVALIDATE_MS || 15_000));
+const lastVerified = new Map<string, number>();
+
+type SessionsChangedListener = () => void;
+const changeListeners = new Set<SessionsChangedListener>();
+/** Called after sessions are revoked or refreshed on this instance (e.g. to recheck WebSockets). */
+export function onSessionsChanged(listener: SessionsChangedListener): () => void {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+function notifyChanged(): void {
+  for (const l of Array.from(changeListeners)) {
+    try {
+      l();
+    } catch (err) {
+      console.warn("[sessionStore] change listener failed:", err);
+    }
+  }
+}
+
+type FirestoreLike = {
+  collection(name: string): any;
+};
+let dbOverride: FirestoreLike | null | undefined;
+/** Test seam: replace the Firestore handle (null = no Firestore). Pass undefined to restore. */
+export function __setSessionDbForTests(db: FirestoreLike | null | undefined): void {
+  dbOverride = db;
+}
+function sessionDb(): FirestoreLike | null {
+  return dbOverride !== undefined ? dbOverride : (getFirebaseAdminDb() as any);
+}
+
+export function sessionKey(token: string): string {
+  return createHash("sha256").update(`mouse-session:${token}`).digest("hex");
+}
+const DATA_DIR = resolveDataDir();
 const RUNTIME_SESSIONS_FILE = path.join(DATA_DIR, "runtime_sessions.json");
 
 function isExpired(session: ServerSession): boolean {
@@ -29,43 +78,63 @@ function isExpired(session: ServerSession): boolean {
 
 /** Get session from memory, then Firestore on cache miss (for multi-instance). */
 export async function getSession(token: string | undefined): Promise<ServerSession | null> {
-  if (!token) return null;
+  if (!token || typeof token !== "string") return null;
+  const key = sessionKey(token);
 
-  const cached = memoryCache.get(token);
-  if (cached) {
-    if (isExpired(cached)) {
-      memoryCache.delete(token);
-      void deleteSessionFirestore(token);
-      return null;
-    }
+  const cached = memoryCache.get(key);
+  if (cached && isExpired(cached)) {
+    memoryCache.delete(key);
+    lastVerified.delete(key);
+    void deleteSessionFirestore(key);
+    return null;
+  }
+
+  const db = sessionDb();
+  if (cached && (!db || Date.now() - (lastVerified.get(key) ?? 0) < SESSION_REVALIDATE_MS)) {
     return cached;
   }
 
-  const db = getFirebaseAdminDb();
   if (db) {
     try {
-      const doc = await db.collection(COLLECTION).doc(token).get();
+      const doc = await db.collection(COLLECTION).doc(key).get();
       if (doc.exists) {
-        const data = doc.data() as ServerSession;
-        if (data && !isExpired(data)) {
-          memoryCache.set(token, data);
+        const raw = doc.data() as ServerSession;
+        if (raw && raw.userId && !isExpired(raw)) {
+          const data: ServerSession = {
+            userId: String(raw.userId),
+            role: String(raw.role || "viewer"),
+            name: String(raw.name || "User"),
+            createdAt: Number(raw.createdAt),
+          };
+          memoryCache.set(key, data);
+          lastVerified.set(key, Date.now());
           return data;
         }
-        void db.collection(COLLECTION).doc(token).delete().catch(console.error);
+        void db.collection(COLLECTION).doc(key).delete().catch(console.error);
       }
+      // Not in the shared store: revoked or logged out on another instance.
+      if (cached) {
+        memoryCache.delete(key);
+        lastVerified.delete(key);
+        void persistToFile();
+      }
+      return null;
     } catch (err) {
+      // Firestore unavailable: keep serving the cached session rather than
+      // logging every operator out mid-flight; revocation catches up once it is back.
       console.warn("[sessionStore] Firestore get failed:", err);
+      if (cached) return cached;
     }
   }
 
   return null;
 }
 
-async function setSessionFirestore(token: string, session: ServerSession): Promise<void> {
-  const db = getFirebaseAdminDb();
+async function setSessionFirestore(key: string, session: ServerSession): Promise<void> {
+  const db = sessionDb();
   if (!db) return;
   try {
-    await db.collection(COLLECTION).doc(token).set({
+    await db.collection(COLLECTION).doc(key).set({
       ...session,
       updatedAt: Date.now(),
     });
@@ -74,11 +143,11 @@ async function setSessionFirestore(token: string, session: ServerSession): Promi
   }
 }
 
-async function deleteSessionFirestore(token: string): Promise<void> {
-  const db = getFirebaseAdminDb();
+async function deleteSessionFirestore(key: string): Promise<void> {
+  const db = sessionDb();
   if (!db) return;
   try {
-    await db.collection(COLLECTION).doc(token).delete();
+    await db.collection(COLLECTION).doc(key).delete();
   } catch (err) {
     console.warn("[sessionStore] Firestore delete failed:", err);
   }
@@ -86,52 +155,103 @@ async function deleteSessionFirestore(token: string): Promise<void> {
 
 /** Set session in memory, Firestore, and file. */
 export async function setSession(token: string, session: ServerSession): Promise<void> {
-  memoryCache.set(token, session);
-  void setSessionFirestore(token, session);
+  const key = sessionKey(token);
+  memoryCache.set(key, session);
+  lastVerified.set(key, Date.now());
+  await setSessionFirestore(key, session);
   void persistToFile();
 }
 
 /** Delete session from all stores. */
 export async function deleteSession(token: string): Promise<boolean> {
-  const had = memoryCache.has(token);
-  memoryCache.delete(token);
-  if (had) {
-    void deleteSessionFirestore(token);
-    void persistToFile();
-  }
+  if (!token) return false;
+  const key = sessionKey(token);
+  const had = memoryCache.has(key);
+  memoryCache.delete(key);
+  lastVerified.delete(key);
+  // Always delete from the shared store: the session may have been created on
+  // another instance and never cached here.
+  await deleteSessionFirestore(key);
+  if (had) void persistToFile();
+  notifyChanged();
   return had;
 }
 
-export function getSessionMap(): Map<string, ServerSession> {
+/** Read-only view keyed by hashed session keys (not raw tokens). */
+export function getSessionMap(): ReadonlyMap<string, ServerSession> {
   return memoryCache;
 }
 
-export function revokeUserSessions(userId: string): void {
-  const normalized = String(userId || "").trim();
-  if (!normalized) return;
-  for (const [token, session] of Array.from(memoryCache.entries())) {
-    if (String(session.userId || "").trim() === normalized) {
-      memoryCache.delete(token);
-      void deleteSessionFirestore(token);
-    }
+/** Synchronous memory-only lookup by raw token. */
+export function getCachedSession(token: string | undefined): ServerSession | null {
+  if (!token) return null;
+  const key = sessionKey(token);
+  const session = memoryCache.get(key);
+  if (!session) return null;
+  if (isExpired(session)) {
+    memoryCache.delete(key);
+    void deleteSessionFirestore(key);
+    return null;
   }
-  void persistToFile();
+  return session;
 }
 
-export function refreshUserSessions(userId: string, updates: Partial<Pick<ServerSession, "role" | "name">>): void {
+/** Test helper: drop all in-memory sessions. */
+export function __resetSessionsForTests(): void {
+  memoryCache.clear();
+  lastVerified.clear();
+}
+
+/** Firestore documents for a user, including sessions created on other instances. */
+async function userSessionDocs(userId: string): Promise<Array<{ id: string; data: ServerSession; ref: any }>> {
+  const db = sessionDb();
+  if (!db) return [];
+  try {
+    const snap = await db.collection(COLLECTION).where("userId", "==", userId).get();
+    return snap.docs.map((d: any) => ({ id: d.id, data: d.data() as ServerSession, ref: d.ref }));
+  } catch (err) {
+    console.warn("[sessionStore] Firestore user query failed:", err);
+    return [];
+  }
+}
+
+export async function revokeUserSessions(userId: string): Promise<void> {
   const normalized = String(userId || "").trim();
   if (!normalized) return;
-  for (const [token, session] of Array.from(memoryCache.entries())) {
-    if (String(session.userId || "").trim() !== normalized) continue;
-    const updated = {
-      ...session,
-      role: updates.role != null ? String(updates.role) : session.role,
-      name: updates.name != null ? String(updates.name) : session.name,
-    };
-    memoryCache.set(token, updated);
-    void setSessionFirestore(token, updated);
+  for (const [key, session] of Array.from(memoryCache.entries())) {
+    if (String(session.userId || "").trim() === normalized) {
+      memoryCache.delete(key);
+      lastVerified.delete(key);
+      void deleteSessionFirestore(key);
+    }
   }
+  notifyChanged();
   void persistToFile();
+  for (const doc of await userSessionDocs(normalized)) {
+    await doc.ref.delete().catch((err: unknown) => console.warn("[sessionStore] Firestore delete failed:", err));
+  }
+}
+
+export async function refreshUserSessions(userId: string, updates: Partial<Pick<ServerSession, "role" | "name">>): Promise<void> {
+  const normalized = String(userId || "").trim();
+  if (!normalized) return;
+  const apply = (session: ServerSession): ServerSession => ({
+    ...session,
+    role: updates.role != null ? String(updates.role) : session.role,
+    name: updates.name != null ? String(updates.name) : session.name,
+  });
+  for (const [key, session] of Array.from(memoryCache.entries())) {
+    if (String(session.userId || "").trim() !== normalized) continue;
+    const updated = apply(session);
+    memoryCache.set(key, updated);
+    void setSessionFirestore(key, updated);
+  }
+  notifyChanged();
+  void persistToFile();
+  for (const doc of await userSessionDocs(normalized)) {
+    if (memoryCache.has(doc.id)) continue;
+    await setSessionFirestore(doc.id, apply(doc.data));
+  }
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -156,7 +276,7 @@ async function persistToFile(): Promise<void> {
 
 /** Load sessions at startup: Firestore first (when configured), else file. */
 export async function loadSessionsAtStartup(): Promise<void> {
-  const db = getFirebaseAdminDb();
+  const db = sessionDb();
   if (db) {
     try {
       const snapshot = await db.collection(COLLECTION).get();
