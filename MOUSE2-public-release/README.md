@@ -1641,11 +1641,3 @@ For issues and feature requests, please check:
 1. This README's Troubleshooting section
 2. The [issue tracker](https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public/issues)
 3. Community forums
-
----
-
-## License
-
-Proprietary - M.O.U.S.E Ground Control Station
-
-Multi-purpose Operational Unmanned Aerial System for Emergency Response & Environmental Monitoring
