@@ -1,0 +1,68 @@
+M.O.U.S.E. Project License
+
+Copyright (c) 2026 Mohammad Agha Mohammadi
+
+ABOUT THIS PROJECT
+
+M.O.U.S.E. (Multi-purpose Operational Unmanned Aerial System for Emergency
+Response & Environmental Monitoring) was created by Mohammad Agha Mohammadi
+as a demonstration for an undergraduate thesis project at Guilford College.
+This license covers everything in this repository: the ground control station
+software, documentation, airframe design files and other materials.
+
+PERMISSION
+
+Anyone acting in good intent may, free of charge:
+
+  1. Use this project, for any purpose.
+  2. Copy and share it, in whole or in part.
+  3. Modify it, build on it, and share modified versions.
+  4. Update and improve it as they see fit. Developers are welcome to fix
+     bugs, add features and adapt it to their own hardware and needs.
+
+CONDITION: CREDIT IS REQUIRED
+
+Credit must be given to the original author whenever this project is used,
+copied or modified, and whenever another project, paper, report,
+presentation or other work is based on it, in whole or in part.
+
+Credit must:
+
+  a. Name the original author: Mohammad Agha Mohammadi.
+  b. Name the project: M.O.U.S.E., created as an undergraduate thesis
+     project at Guilford College.
+  c. Link to the original repository where possible:
+     https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public
+  d. Say whether changes were made.
+
+In software, keep this LICENSE file with any copy or modified version and
+state the credit in its README or documentation. In papers and other written
+work, cite the project as you would any other source, for example:
+
+  Agha Mohammadi, M. (2026). M.O.U.S.E.: Multi-purpose Operational Unmanned
+  Aerial System for Emergency Response & Environmental Monitoring
+  [Undergraduate thesis project, Guilford College]. GitHub.
+  https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public
+
+Credit must not suggest that the original author endorses a modified
+version or the work based on it.
+
+GOOD INTENT
+
+This permission is given for good-intent use only. It does not cover use
+intended to harm people, property or wildlife, to break the law, or to
+violate aviation regulations or other people's privacy.
+
+NO WARRANTY
+
+This project is a demonstration for academic work. It is provided "as is",
+without warranty of any kind, express or implied. The flight software has
+not been verified on real hardware. Anyone who flies an aircraft with it
+does so at their own risk and is responsible for following the laws and
+aviation rules that apply to them. In no event shall the author be liable
+for any claim, damages or other liability arising from the use of this
+project.
+
+Third-party libraries and data included with or used by this project (for
+example npm and Python packages and FAA airspace data) remain under their
+own licenses and terms.

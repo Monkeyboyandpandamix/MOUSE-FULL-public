@@ -13,6 +13,7 @@ CNC Router/Screenshot 2026-04-26 220800.png | 515024 bytes
 CNC Router/Screenshot 2026-04-26 220851.png | 513912 bytes
 CNC Router/Screenshot 2026-04-26 220918.png | 91267 bytes
 Drone Brace.stl | 53384 bytes
+LICENSE | 2813 bytes
 MOUSE2-public-release/.env.example | 10339 bytes
 MOUSE2-public-release/.gitignore | 655 bytes
 MOUSE2-public-release/.nvmrc | 3 bytes
@@ -22,7 +23,8 @@ MOUSE2-public-release/CHANGELOG.md | 68985 bytes
 MOUSE2-public-release/CONTRIBUTING.md | 4819 bytes
 MOUSE2-public-release/FILE_LIST.txt | 23363 bytes
 MOUSE2-public-release/FIREBASE_SETUP.md | 1617 bytes
-MOUSE2-public-release/README.md | 52338 bytes
+MOUSE2-public-release/LICENSE | 2813 bytes
+MOUSE2-public-release/README.md | 55151 bytes
 MOUSE2-public-release/WEB_DEPLOY.md | 1370 bytes
 MOUSE2-public-release/attached_assets/generated_images/aerial_drone_view_of_a_suburban_street_with_overlaid_bounding_boxes.png | 2140528 bytes
 MOUSE2-public-release/attached_assets/generated_images/fpv_drone_view_forward_facing_with_horizon.png | 1626309 bytes
@@ -289,8 +291,8 @@ MOUSE2-public-release/electron/preload.cjs | 1532 bytes
 MOUSE2-public-release/electron/splash.html | 2185 bytes
 MOUSE2-public-release/electron/urlPolicy.cjs | 940 bytes
 MOUSE2-public-release/firebase.json | 241 bytes
-MOUSE2-public-release/package-lock.json | 564152 bytes
-MOUSE2-public-release/package.json | 5337 bytes
+MOUSE2-public-release/package-lock.json | 564171 bytes
+MOUSE2-public-release/package.json | 5356 bytes
 MOUSE2-public-release/plugins/sample-tools/plugin.json | 416 bytes
 MOUSE2-public-release/plugins/sample-tools/tools/list_data_dir.sh | 165 bytes
 MOUSE2-public-release/plugins/sample-tools/tools/system_health.sh | 580 bytes
@@ -670,4 +672,4 @@ MOUSE2-public-release/tsconfig.json | 688 bytes
 MOUSE2-public-release/vite-plugin-meta-images.ts | 2333 bytes
 MOUSE2-public-release/vite.config.ts | 1976 bytes
 MOUSE2-public-release/vitest.config.ts | 1296 bytes
-README.md | 1774 bytes
+README.md | 2694 bytes

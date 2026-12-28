@@ -7,6 +7,7 @@ CHANGELOG.md
 CONTRIBUTING.md
 FILE_LIST.txt
 FIREBASE_SETUP.md
+LICENSE
 README.md
 WEB_DEPLOY.md
 attached_assets/generated_images/aerial_drone_view_of_a_suburban_street_with_overlaid_bounding_boxes.png

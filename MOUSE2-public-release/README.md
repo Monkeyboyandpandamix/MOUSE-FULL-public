@@ -1641,3 +1641,9 @@ For issues and feature requests, please check:
 1. This README's Troubleshooting section
 2. The [issue tracker](https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public/issues)
 3. Community forums
+
+---
+
+## License
+
+Created by Mohammad Agha Mohammadi as a demonstration for an undergraduate thesis project at Guilford College. Anyone acting in good intent may use, copy, modify, update and improve it, as long as they **give credit** to the original author, including when another project or paper is based on it. See [LICENSE](LICENSE) for the full terms and how to cite it.

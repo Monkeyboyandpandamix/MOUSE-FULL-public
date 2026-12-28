@@ -9,6 +9,7 @@ Public files for **M.O.U.S.E** (Multi-purpose Operational Unmanned Aerial System
 | [`MOUSE2-public-release/`](MOUSE2-public-release/) | Ground control station: React web client, Node/Express server, Electron desktop wrapper, and Python MAVLink/companion scripts for ArduPilot and PX4. Start with its [README](MOUSE2-public-release/README.md). |
 | [`CNC Router/`](CNC%20Router/) | CNC router (VCarve) files and screenshots for cutting the airframe. |
 | [`Drone Brace.stl`](Drone%20Brace.stl) | 3D-printable brace for the frame. |
+| [`LICENSE`](LICENSE) | Terms of use: free to use, copy and modify in good intent, with credit. |
 | [`MOUSE_FULL_PUBLIC_FILE_LIST.md`](MOUSE_FULL_PUBLIC_FILE_LIST.md) | Every file in this repository with its size. |
 
 ## Quick start (ground control station)
@@ -33,3 +34,9 @@ The flight code has been tested in ArduCopter SITL and partly in PX4 SITL, **not
 ## What is not in this repository
 
 This is a sanitized copy of a private development repository. It has no credentials, API keys, user accounts, flight or session data, or Firebase project configuration. Bring your own keys through `.env`.
+
+---
+
+## License
+
+Created by Mohammad Agha Mohammadi as a demonstration for an undergraduate thesis project at Guilford College. Anyone acting in good intent may use, copy, modify, update and improve it, as long as they **give credit** to the original author, including when another project or paper is based on it. See [LICENSE](LICENSE) for the full terms and how to cite it.

@@ -1,6 +1,6 @@
 # MOUSE-FULL-public File List
 
-670 files, updated 2026-12-27.
+672 files, updated 2026-12-27.
 
 | Path | Size (bytes) |
 |---|---:|
@@ -16,6 +16,7 @@
 | CNC Router/Screenshot 2026-04-26 220851.png | 513912 |
 | CNC Router/Screenshot 2026-04-26 220918.png | 91267 |
 | Drone Brace.stl | 53384 |
+| LICENSE | 2813 |
 | MOUSE2-public-release/.env.example | 10339 |
 | MOUSE2-public-release/.gitignore | 655 |
 | MOUSE2-public-release/.nvmrc | 3 |
@@ -25,7 +26,8 @@
 | MOUSE2-public-release/CONTRIBUTING.md | 4819 |
 | MOUSE2-public-release/FILE_LIST.txt | 23363 |
 | MOUSE2-public-release/FIREBASE_SETUP.md | 1617 |
-| MOUSE2-public-release/README.md | 52338 |
+| MOUSE2-public-release/LICENSE | 2813 |
+| MOUSE2-public-release/README.md | 55151 |
 | MOUSE2-public-release/WEB_DEPLOY.md | 1370 |
 | MOUSE2-public-release/attached_assets/generated_images/aerial_drone_view_of_a_suburban_street_with_overlaid_bounding_boxes.png | 2140528 |
 | MOUSE2-public-release/attached_assets/generated_images/fpv_drone_view_forward_facing_with_horizon.png | 1626309 |
@@ -292,8 +294,8 @@
 | MOUSE2-public-release/electron/splash.html | 2185 |
 | MOUSE2-public-release/electron/urlPolicy.cjs | 940 |
 | MOUSE2-public-release/firebase.json | 241 |
-| MOUSE2-public-release/package-lock.json | 564152 |
-| MOUSE2-public-release/package.json | 5337 |
+| MOUSE2-public-release/package-lock.json | 564171 |
+| MOUSE2-public-release/package.json | 5356 |
 | MOUSE2-public-release/plugins/sample-tools/plugin.json | 416 |
 | MOUSE2-public-release/plugins/sample-tools/tools/list_data_dir.sh | 165 |
 | MOUSE2-public-release/plugins/sample-tools/tools/system_health.sh | 580 |
@@ -673,4 +675,4 @@
 | MOUSE2-public-release/vite-plugin-meta-images.ts | 2333 |
 | MOUSE2-public-release/vite.config.ts | 1976 |
 | MOUSE2-public-release/vitest.config.ts | 1296 |
-| README.md | 1774 |
+| README.md | 2694 |
