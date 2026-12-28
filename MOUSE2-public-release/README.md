@@ -567,7 +567,9 @@ post /api/waypoints
 ## System Requirements
 
 ### Minimum Requirements
-- **Node.js**: 20.19+ or 22.12+ (the build tool, Vite 7, needs one of these)
+- **Node.js**: 20.19+ or 22.12+ (the build tool, Vite 7, needs one of these; `.nvmrc` pins 22)
+- **Python**: 3 with pip, for the MAVLink and companion scripts that talk to the flight controller (`pip install -r requirements.txt`)
+- **Git**: to clone this repository (or download it as a ZIP from GitHub)
 - **RAM**: 2GB minimum, 4GB recommended
 - **Storage**: 500MB for application, additional for flight logs/media
 - **Browser**: Chrome, Firefox, Edge, or Safari (latest versions)
@@ -585,12 +587,31 @@ post /api/waypoints
 
 ## Quick Start
 
+### 1. Get the code
+
+```bash
+git clone https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public.git
+cd MOUSE-FULL-public/MOUSE2-public-release
+```
+
+Or download the repository as a ZIP from GitHub, extract it and open the `MOUSE2-public-release` folder. Every command below runs from that folder.
+
+### 2. Configure (optional)
+
+```bash
+cp .env.example .env          # Windows: copy .env.example .env
+pip install -r requirements.txt   # Python packages for the flight controller link
+```
+
+The app runs offline with no `.env`. Add keys there only for the services you use (see [Environment Variables & API Keys](#environment-variables--api-keys)). Without the Python packages the app still opens, but it cannot connect to a flight controller; set `MOUSE_AUTO_INSTALL_PY_DEPS=1` in `.env` if you want the server to install them on start.
+
+### 3. Start
+
 ### Windows
-1. Install [Node.js](https://nodejs.org/) (20.19+ or 22.12+, LTS version)
-2. Download/clone the M.O.U.S.E folder
-3. Double-click `start-windows.bat`
-4. Browser opens automatically to `http://localhost:5000`
-5. Login with default credentials (see User Management)
+1. Install [Node.js](https://nodejs.org/) (20.19+ or 22.12+, LTS version) and [Python 3](https://www.python.org/downloads/)
+2. Double-click `start-windows.bat` in `MOUSE2-public-release`
+3. Your browser opens to `http://localhost:5000` (the script picks the next free port if 5000 is taken)
+4. Sign in as described in [First Login](#first-login)
 
 ### Linux
 ```bash
@@ -600,24 +621,6 @@ chmod +x start-linux.sh
 # Start the application
 ./start-linux.sh
 ```
-
-### Cloud Command and Telemetry Control APIs
-- `POST /api/cloud/commands/dispatch`: queue remote drone commands via cloud pipeline
-- `POST /api/cloud/commands/:id/ack`: acknowledge/update command execution status from drone/operator path
-- `GET /api/cloud/commands`: query command history/queue state by drone and status
-- `POST /api/cloud/telemetry/ingest`: ingest operational telemetry for a drone into centralized cloud stream
-- `GET /api/cloud/telemetry/live`: retrieve latest + recent telemetry across one or many drones
-
-### Cloud/Debug APIs (Operational Reliability)
-- `GET /api/cloud/config`
-- `POST /api/cloud/config`
-- `GET /api/cloud/status`
-- `POST /api/cloud/test`
-- `POST /api/cloud/sync-all`
-- `GET /api/debug/system`
-- `POST /api/debug/system/probe`
-- `GET /api/debug/events`
-- `POST /api/debug/events/clear`
 
 ### macOS
 ```bash
@@ -633,6 +636,10 @@ chmod +x start-macos.sh
 # Run with sudo for serial port access
 sudo ./start-pi-onboard.sh
 ```
+
+### First Login
+
+On the first start the server creates three accounts, `admin`, `operator` and `viewer`, with **random passwords**. They are written to `data/bootstrap_credentials.txt` (not printed to the console). Open that file, sign in as `admin`, then change the passwords. To set them yourself instead, put `DEFAULT_ADMIN_PASSWORD`, `DEFAULT_OPERATOR_PASSWORD` and `DEFAULT_VIEWER_PASSWORD` in `.env` before the first start. See [Default Accounts](#default-accounts).
 
 ### Desktop Application (Electron)
 
@@ -687,7 +694,7 @@ lsof -ti:5000 | xargs kill -9
 
 ### Option 1: Using Startup Scripts (Recommended)
 
-The included scripts handle everything automatically:
+Run these from `MOUSE2-public-release`. Each script checks your Node.js version, installs npm dependencies, builds the app and starts the server. They do not install the Python packages: run `pip install -r requirements.txt` once first.
 
 **Windows:**
 ```batch
@@ -718,13 +725,19 @@ cd MOUSE-FULL-public/MOUSE2-public-release
 
 # 2. Install dependencies
 npm install
+pip install -r requirements.txt
 
-# 3. Build the application
+# 3. Configure (optional)
+cp .env.example .env
+
+# 4. Build the application (type-checks first)
 npm run build
 
-# 4. Start the server
+# 5. Start the server on http://localhost:5000
 npm start
 ```
+
+For development with live reload, run `npm run dev` instead of steps 4 and 5.
 
 ### Option 3: Creating a Standalone Distribution Package
 
@@ -767,48 +780,38 @@ The build scripts will:
 3. Install Node.js 20.19+ (or 22.12+) if not already installed
 4. Run the appropriate start script for your OS
 
-### Option 4: Creating a Single Executable (Advanced)
+### Option 4: Single Executable
 
-To create a single portable executable using `pkg`:
-
-**Windows (.exe):**
-```bash
-npm install -g pkg
-npm run build
-pkg dist/index.cjs --targets node18-win-x64 --output mouse-gcs.exe
-```
-
-**Linux:**
-```bash
-npm install -g pkg
-npm run build
-pkg dist/index.cjs --targets node18-linux-x64 --output mouse-gcs
-```
-
-**Note:** When distributing single executables, include:
-- The executable file
-- The `dist/public/` folder (frontend assets)
-- The `data/` folder (or it will be created automatically)
-- A `.env` file with configuration
+Not supported. `pkg` is no longer maintained and stops at Node 18, below what this app needs (20.19+). For a self-contained install use the Electron installers (`./build-electron.sh`, see [Desktop Application](#desktop-application-electron)) or the standalone package from Option 3.
 
 ### Option 5: Docker Deployment
 
+There is no Dockerfile in the repository. This one is a starting point (not tested); save it as `Dockerfile` in `MOUSE2-public-release`:
+
 ```dockerfile
-# Dockerfile
-FROM node:20-alpine
+FROM node:22-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+COPY requirements.txt ./
+RUN pip3 install --break-system-packages -r requirements.txt
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 COPY . .
 RUN npm run build
+ENV NODE_ENV=production PORT=5000 DATA_DIR=/app/data
 EXPOSE 5000
 CMD ["npm", "start"]
 ```
 
+Add a `.dockerignore` with `node_modules`, `dist`, `data` and `.env` so local files stay out of the image.
+
 ```bash
 docker build -t mouse-gcs .
-docker run -p 5000:5000 -v $(pwd)/data:/app/data mouse-gcs
+docker run -p 5000:5000 -v "$(pwd)/data:/app/data" --env-file .env mouse-gcs
 ```
+
+A serial-connected flight controller also needs the device passed in, for example `--device /dev/ttyACM0`.
 
 ---
 
@@ -1513,7 +1516,7 @@ The app now supports centralized Firebase synchronization for cross-operator vis
    firebase login
    firebase use --add
    ```
-3. App Hosting backend created in your Firebase project.
+3. App Hosting backend created in your Firebase project. If you deploy from a fork of this public repository, set the backend's **root directory** to `MOUSE2-public-release`, because the app is not at the repository root.
 
 ### Deploy Web App
 ```bash
@@ -1579,6 +1582,25 @@ npm run deploy:apphosting
 
 ## New Cloud/Audio APIs
 
+### Cloud Command and Telemetry Control APIs
+- `POST /api/cloud/commands/dispatch`: queue remote drone commands via cloud pipeline
+- `POST /api/cloud/commands/:id/ack`: acknowledge/update command execution status from drone/operator path
+- `GET /api/cloud/commands`: query command history/queue state by drone and status
+- `POST /api/cloud/telemetry/ingest`: ingest operational telemetry for a drone into centralized cloud stream
+- `GET /api/cloud/telemetry/live`: retrieve latest + recent telemetry across one or many drones
+
+### Cloud/Debug APIs (Operational Reliability)
+- `GET /api/cloud/config`
+- `POST /api/cloud/config`
+- `GET /api/cloud/status`
+- `POST /api/cloud/test`
+- `POST /api/cloud/sync-all`
+- `GET /api/debug/system`
+- `POST /api/debug/system/probe`
+- `GET /api/debug/events`
+- `POST /api/debug/events/clear`
+
+
 ### Cloud Status and Awareness
 - `GET /api/cloud/status`
 - `GET /api/cloud/awareness` (authenticated)
@@ -1617,7 +1639,7 @@ These work with existing audio endpoints:
 
 For issues and feature requests, please check:
 1. This README's Troubleshooting section
-2. The project's issue tracker
+2. The [issue tracker](https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public/issues)
 3. Community forums
 
 ---

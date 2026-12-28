@@ -16,12 +16,15 @@ Public files for **M.O.U.S.E** (Multi-purpose Operational Unmanned Aerial System
 ```bash
 git clone https://github.com/Monkeyboyandpandamix/MOUSE-FULL-public.git
 cd MOUSE-FULL-public/MOUSE2-public-release
-cp .env.example .env
+cp .env.example .env              # optional: only needed for cloud services and API keys
 npm install
+pip install -r requirements.txt   # Python packages for the flight controller link
 npm run dev
 ```
 
-Then open http://localhost:5000. Platform start scripts (`start-macos.sh`, `start-linux.sh`, `start-windows.bat`, `start-pi-onboard.sh`) and the full setup guide are in the release folder's README.
+Then open http://localhost:5000. On first start the server writes random passwords for the `admin`, `operator` and `viewer` accounts to `data/bootstrap_credentials.txt`; sign in with those and change them.
+
+You need Node.js 20.19+ or 22.12+ and Python 3. The platform start scripts (`start-macos.sh`, `start-linux.sh`, `start-windows.bat`, `start-pi-onboard.sh`) install, build and start in one step. The full guide is in the [release README](MOUSE2-public-release/README.md#quick-start).
 
 ## Status and safety
 
