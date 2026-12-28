@@ -1,6 +1,6 @@
 # MOUSE-FULL-public File List
 
-669 files, updated 2026-12-27.
+670 files, updated 2026-12-27.
 
 | Path | Size (bytes) |
 |---|---:|
@@ -23,6 +23,7 @@
 | MOUSE2-public-release/AUDIT_PROGRESS.md | 116087 |
 | MOUSE2-public-release/CHANGELOG.md | 68985 |
 | MOUSE2-public-release/CONTRIBUTING.md | 4819 |
+| MOUSE2-public-release/FILE_LIST.txt | 23363 |
 | MOUSE2-public-release/FIREBASE_SETUP.md | 1617 |
 | MOUSE2-public-release/README.md | 52338 |
 | MOUSE2-public-release/WEB_DEPLOY.md | 1370 |
